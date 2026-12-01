@@ -11,18 +11,20 @@ class GroundBody extends BodyComponent {
   @override
   Body createBody() {
     //*** BOX
-    // final shape = PolygonShape()..setAsBoxXY(size.x, size.y);
+    // final shape = Polygon.box(size.x, size.y);
     // final bodyDef =
     //     BodyDef(position: pos, type: BodyType.static, userData: this);
 
     //*** LINE
-    final shape = EdgeShape()..set(pos, Vector2(pos.x + size.x, pos.y));
-    BodyDef bodyDef = BodyDef(
+    final shape = Segment(point1: pos, point2: Vector2(pos.x + size.x, pos.y));
+    final bodyDef = BodyDef(
         userData: this, position: Vector2.zero(), type: BodyType.static);
 
-    final fixtureDef =
-        FixtureDef(shape, density: 0, friction: 0, restitution: 0);
+    final shapeDef = ShapeDef(
+      density: 0,
+      material: SurfaceMaterial(friction: 0, restitution: 0),
+    );
 
-    return world.createBody(bodyDef)..createFixture(fixtureDef);
+    return world.createBody(bodyDef)..createShape(shape, shapeDef);
   }
 }

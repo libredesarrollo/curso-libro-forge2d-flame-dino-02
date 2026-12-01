@@ -8,7 +8,7 @@ import 'package:flame/events.dart';
 import 'package:flame/game.dart';
 import 'package:flame_forge2d/flame_forge2d.dart';
 import 'package:flame_tiled/flame_tiled.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   runApp(GameWidget(game: MyGame()));
@@ -17,10 +17,11 @@ void main() {
 class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
   late PlayerBody _playerBody;
 
-  MyGame() : super(gravity: Vector2(0, 40), zoom: 10);
+  MyGame() : super(gravity: Vector2(0, 40), metersToPixels: 10);
 
   @override
-  FutureOr<void> onLoad() async {
+  Future<void> onLoad() async {
+    await super.onLoad();
     camera.viewfinder.anchor = Anchor.topLeft;
     // camera.viewfinder.anchor = const Anchor(.2, .2);
     _playerBody = PlayerBody();
@@ -36,21 +37,16 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
       });
     });
 
-    world.physicsWorld.setContactFilter(CustomContactFilter(_playerBody));
-
-    // camera.viewfinder.anchor = Anchor.topLeft;
-
-    // _playerBody = PlayerBody();
-    // world.add(_playerBody);
-
-    // _playerBody.loaded.then((value) {
-    //   _playerBody.playerComponent.loaded.then((value) {
-    //     camera.follow(_playerBody);
-    //     camera.viewfinder.anchor = Anchor.center;
-    //   });
-    // });
-
-    return super.onLoad();
+    world.customFilterCallback = (shapeA, shapeB) {
+      final userDataA = shapeA.body.userData;
+      final userDataB = shapeB.body.userData;
+      if (((userDataA is PlayerBody && userDataB is GroundBody) ||
+              (userDataA is GroundBody && userDataB is PlayerBody)) &&
+          _playerBody.movementType == MovementType.jump) {
+        return false;
+      }
+      return true;
+    };
   }
 
   _tile() async {
@@ -72,21 +68,5 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
     }
     tiledMap.scale = Vector2.all(.1);
     world.add(tiledMap);
-  }
-}
-
-class CustomContactFilter implements ContactFilter {
-  final PlayerBody _playerBody;
-
-  CustomContactFilter(this._playerBody);
-
-  @override
-  bool shouldCollide(Fixture fixtureA, Fixture fixtureB) {
-    if (fixtureA.body.userData is PlayerBody &&
-        fixtureB.body.userData is GroundBody &&
-        _playerBody.movementType == MovementType.jump) {
-      return false;
-    }
-    return true;
   }
 }

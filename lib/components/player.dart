@@ -8,8 +8,8 @@ import 'package:flame/components.dart';
 import 'package:dino02/components/character.dart';
 import 'package:dino02/utils/create_animation_by_limit.dart';
 import 'package:flame_forge2d/flame_forge2d.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/src/services/raw_keyboard.dart';
+
+import 'package:flutter/services.dart';
 
 class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   // sprite
@@ -46,13 +46,20 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   @override
   Body createBody() {
     final position = Vector2.all(15);
-    final shape = PolygonShape()..setAsBoxXY(3, 5);
-    final bodyDef =
-        BodyDef(position: position, type: BodyType.dynamic, userData: this);
-    final fixtureDef =
-        FixtureDef(shape, friction: 0, density: 0, restitution: 0);
+    final shape = Polygon.box(3, 5);
+    final bodyDef = BodyDef(
+      position: position,
+      type: BodyType.dynamic,
+      userData: this,
+      fixedRotation: true,
+    );
+    final shapeDef = ShapeDef(
+      density: 1,
+      material: SurfaceMaterial(friction: 0, restitution: 0),
+      enableContactEvents: true,
+    );
 
-    return world.createBody(bodyDef)..createFixture(fixtureDef);
+    return world.createBody(bodyDef)..createShape(shape, shapeDef);
   }
 
   @override
@@ -132,8 +139,6 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
   @override
   void update(double dt) {
-    body.setTransform(body.position, 0);
-
     // *** double jump
     if (movementType == MovementType.jump ||
         movementType == MovementType.fall) {
@@ -148,7 +153,7 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     // *** linearVelocity
     if (_playerMove != Vector2.all(0)) {
       if (body.linearVelocity.y.abs() > 0.1 && _playerMove.y == 0) {
-        body.linearVelocity.x = _playerMove.x;
+        body.linearVelocity = Vector2(_playerMove.x, body.linearVelocity.y);
       } else {
         body.linearVelocity = _playerMove;
       }

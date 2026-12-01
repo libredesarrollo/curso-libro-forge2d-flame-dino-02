@@ -38,6 +38,7 @@ dependencies:
   flame:
   flame_forge2d: 
   flame_tiled:
+  material_ui:
 
 dev_dependencies:
   flutter_test:
