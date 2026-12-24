@@ -40,13 +40,28 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
     world.customFilterCallback = (shapeA, shapeB) {
       final userDataA = shapeA.body.userData;
       final userDataB = shapeB.body.userData;
-      if (((userDataA is PlayerBody && userDataB is GroundBody) ||
-              (userDataA is GroundBody && userDataB is PlayerBody)) &&
-          _playerBody.movementType == MovementType.jump) {
+      final isPlayerGround =
+          (userDataA is PlayerBody && userDataB is GroundBody) ||
+              (userDataA is GroundBody && userDataB is PlayerBody);
+
+      if (isPlayerGround &&
+          _playerBody.movementType == MovementType.jump &&
+          _playerBody.body.linearVelocity.y < 0) {
         return false;
       }
       return true;
     };
+
+    // // world.customFilterCallback = (shapeA, shapeB) {
+    // //   final userDataA = shapeA.body.userData;
+    // //   final userDataB = shapeB.body.userData;
+    // //   if (((userDataA is PlayerBody && userDataB is GroundBody) ||
+    // //           (userDataA is GroundBody && userDataB is PlayerBody)) &&
+    // //       _playerBody.movementType == MovementType.jump) {
+    // //     return false;
+    // //   }
+    // //   return true;
+    // // };
   }
 
   _tile() async {

@@ -1,0 +1,59 @@
+<h1>
+    Anexo: Cambio de material.dart a material_ui.dart en versiones recientes de Flutter
+</h1>
+<p>
+    A partir de <strong>Flutter v3.47</strong>, el paquete clásico <code>package:flutter/material.dart</code> fue
+    marcado
+    como deprecado en favor del paquete separado <code>package:material_ui/material_ui.dart</code>.
+</p>
+<blockquote>
+    <p>
+        <strong>Advertencia sobre el enfoque legacy</strong>: <code>package:flutter/material.dart</code> es el enfoque
+        antiguo (legacy) y se eliminará en futuras versiones de Flutter. Sin embargo, es muy común que sigas
+        encontrándolo en documentación antigua, tutoriales, cursos pasados o repositorios en internet; siempre que lo
+        veas, cámbialo por <code>package:material_ui/material_ui.dart</code>.
+    </p>
+</blockquote>
+<p>
+    Si estás siguiendo código del libro o ejemplos de internet donde aparece <code>material.dart</code> y el analizador
+    te muestra una advertencia como:
+</p>
+<pre><code class="language-plaintext">'package:flutter/material.dart' is deprecated and shouldn't be used.
+Use package:material_ui/material_ui.dart instead.</code></pre>
+<p>
+    puedes actualizarlo en dos pasos muy simples:
+</p>
+
+<h2>
+    1. Agregar material_ui en pubspec.yaml
+</h2>
+<p>
+    En tu archivo <code>pubspec.yaml</code>, añade la dependencia <code>material_ui</code> dentro de
+    <code>dependencies</code> y ejecuta <code>flutter pub get</code>:
+</p>
+<pre><code class="language-plaintext">dependencies:
+  flutter:
+    sdk: flutter
+  material_ui:</code></pre>
+
+<h2>
+    2. Actualizar el import en tus archivos Dart
+</h2>
+<p>
+    Reemplaza la importación antigua en tus archivos (como <code>lib/main.dart</code> o
+    <code>test/widget_test.dart</code>):
+</p>
+<pre><code class="language-plaintext">// Antes
+import 'package:flutter/material.dart';
+
+// Después
+import 'package:material_ui/material_ui.dart';</code></pre>
+<blockquote>
+    <p>
+        <strong>Nota</strong>: Los widgets de Material (como <code>MaterialApp</code>, <code>Scaffold</code>,
+        <code>AppBar</code>, <code>Text</code>, <code>Icon</code>, etc.) y funciones como <code>runApp</code> siguen
+        funcionando igual; únicamente cambia el paquete desde donde se importan. Si en algún archivo solo necesitas
+        eventos o teclas del teclado (<code>KeyEvent</code>, <code>LogicalKeyboardKey</code>), basta con importar
+        <code>package:flutter/services.dart</code>.
+    </p>
+</blockquote>

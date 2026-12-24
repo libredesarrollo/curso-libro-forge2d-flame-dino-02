@@ -1,3 +1,4 @@
+import 'package:dino02/debug_config.dart';
 import 'package:flame_forge2d/flame_forge2d.dart';
 
 class GroundBody extends BodyComponent {
@@ -6,6 +7,7 @@ class GroundBody extends BodyComponent {
 
   GroundBody({required this.size, required this.pos}) : super() {
     // renderBody =false;
+    renderBody = DebugConfig.showHitboxes;
   }
 
   @override

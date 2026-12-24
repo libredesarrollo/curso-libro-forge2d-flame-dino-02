@@ -1,0 +1,226 @@
+<h1>
+    Anexo: Cómo adaptar código de documentación antigua de Forge2D (Box2D 2.x → Box2D v3)
+</h1>
+<p>
+    Al investigar por tu cuenta en internet, repositorios antiguos de GitHub, tutoriales o respuestas en foros, es muy
+    probable que encuentres código escrito para versiones anteriores de <strong>Forge2D</strong> (<code>forge2d &lt;= 0.14</code>
+    y <code>flame_forge2d &lt;= 0.19</code>), basadas en un port en Dart de Box2D 2.x.
+</p>
+<p>
+    Desde <code>flame_forge2d 0.20.0</code> y <code>forge2d 0.15.0+</code>, el motor utiliza <strong>bindings nativos de
+    Box2D v3</strong>, por lo que ese código antiguo dará errores de compilación o comportamientos inesperados si lo
+    copias tal cual. Utiliza este anexo como guía rápida de traducción cada vez que encuentres ejemplos antiguos.
+</p>
+
+<h2>
+    ¿Cómo saber si un ejemplo que encontraste es antiguo?
+</h2>
+<p>
+    Si el código contiene cualquiera de los siguientes elementos, pertenece a la API anterior y debes adaptarlo:
+</p>
+<ul>
+    <li><code>zoom:</code> en el constructor de <code>Forge2DGame</code>.</li>
+    <li><code>CircleShape</code>, <code>PolygonShape</code>, <code>EdgeShape</code> o <code>setAsBoxXY(...)</code>.</li>
+    <li><code>Fixture</code>, <code>FixtureDef</code> o <code>createFixture(...)</code>.</li>
+    <li><code>ContactFilter</code>, <code>shouldCollide(...)</code> o <code>setContactFilter(...)</code>.</li>
+    <li><code>body.setTransform(pos, 0)</code> pasando un número (<code>double</code>) como ángulo.</li>
+    <li><code>body.setType(BodyType.dynamic)</code>.</li>
+    <li><code>body.linearVelocity.x = ...</code> o <code>body.position.x += ...</code>.</li>
+    <li>Imports como <code>package:forge2d/src/dynamics/body.dart</code> o <code>package:flutter/src/services/raw_keyboard.dart</code>.</li>
+</ul>
+
+<h2>
+    Tabla rápida de equivalencias
+</h2>
+<table>
+    <thead>
+        <tr>
+            <th>Si ves en documentación antigua</th>
+            <th>Cámbialo por (<code>flame_forge2d 0.20+</code> / <code>forge2d 0.15+</code>)</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr>
+            <td><code>super(zoom: 10)</code></td>
+            <td><code>super(metersToPixels: 10)</code> (por defecto ahora es 100)</td>
+        </tr>
+        <tr>
+            <td><code>FutureOr&lt;void&gt; onLoad()</code> sin <code>await super.onLoad()</code> al inicio</td>
+            <td><code>Future&lt;void&gt; onLoad() async { await super.onLoad(); ... }</code></td>
+        </tr>
+        <tr>
+            <td><code>CircleShape()..radius = 2</code></td>
+            <td><code>Circle(radius: 2)</code></td>
+        </tr>
+        <tr>
+            <td><code>PolygonShape()..setAsBoxXY(3, 5)</code></td>
+            <td><code>Polygon.box(3, 5)</code> (o <code>Polygon.square(3)</code>)</td>
+        </tr>
+        <tr>
+            <td><code>EdgeShape()..set(p1, p2)</code></td>
+            <td><code>Segment(point1: p1, point2: p2)</code></td>
+        </tr>
+        <tr>
+            <td><code>FixtureDef(shape, friction: 1, density: 1, restitution: 0)</code></td>
+            <td><code>ShapeDef(density: 1, material: SurfaceMaterial(friction: 1, restitution: 0))</code></td>
+        </tr>
+        <tr>
+            <td><code>world.createBody(bodyDef)..createFixture(fixtureDef)</code></td>
+            <td><code>world.createBody(bodyDef)..createShape(shape, shapeDef)</code></td>
+        </tr>
+        <tr>
+            <td><code>BodyDef(..., angle: rad)</code></td>
+            <td><code>BodyDef(..., rotation: Rot.fromAngle(rad))</code></td>
+        </tr>
+        <tr>
+            <td><code>body.setType(BodyType.dynamic)</code></td>
+            <td><code>body.type = BodyType.dynamic;</code></td>
+        </tr>
+        <tr>
+            <td><code>body.setTransform(pos, 0)</code></td>
+            <td><code>body.setTransform(pos, const Rot.identity())</code> o <code>Rot.fromAngle(rad)</code></td>
+        </tr>
+        <tr>
+            <td><code>ContactFilter</code> / <code>setContactFilter(...)</code></td>
+            <td><code>world.customFilterCallback = (Shape shapeA, Shape shapeB) { ... };</code></td>
+        </tr>
+    </tbody>
+</table>
+
+<h2>
+    1. Inicialización en Forge2DGame
+</h2>
+<p>
+    En ejemplos antiguos verás <code>return super.onLoad();</code> al final del método <code>onLoad()</code>. En la
+    versión actual, <code>await super.onLoad()</code> inicializa el motor nativo/WASM, por lo que debe ir
+    <strong>primero</strong>:
+</p>
+<pre><code class="language-plaintext">// Documentación antigua:
+class MyGame extends Forge2DGame {
+  MyGame() : super(gravity: Vector2(0, 40), zoom: 10);
+  @override
+  FutureOr&lt;void&gt; onLoad() {
+    world.add(PlayerBody());
+    return super.onLoad();
+  }
+}
+
+// Versión actual:
+class MyGame extends Forge2DGame {
+  MyGame() : super(gravity: Vector2(0, 40), metersToPixels: 10);
+  @override
+  Future&lt;void&gt; onLoad() async {
+    await super.onLoad();
+    world.add(PlayerBody());
+  }
+}</code></pre>
+
+<h2>
+    2. Creación de cuerpos y formas (BodyComponent)
+</h2>
+<p>
+    La forma geométrica y las propiedades físicas (densidad, fricción, restitución) ahora se pasan por separado a
+    <code>createShape(shape, shapeDef)</code>:
+</p>
+<pre><code class="language-plaintext">// Documentación antigua:
+@override
+Body createBody() {
+  final shape = PolygonShape()..setAsBoxXY(3, 5);
+  final bodyDef = BodyDef(position: Vector2.all(15), type: BodyType.dynamic, userData: this);
+  final fixtureDef = FixtureDef(shape, friction: 0.5, density: 1, restitution: 0.2);
+  return world.createBody(bodyDef)..createFixture(fixtureDef);
+}
+
+// Versión actual:
+@override
+Body createBody() {
+  final shape = Polygon.box(3, 5);
+  final bodyDef = BodyDef(
+    position: Vector2.all(15),
+    type: BodyType.dynamic,
+    userData: this,
+    fixedRotation: true, // opcional, para evitar que rote
+  );
+  final shapeDef = ShapeDef(
+    density: 1,
+    material: SurfaceMaterial(friction: 0.5, restitution: 0.2),
+    enableContactEvents: true, // necesario si usas ContactCallbacks
+  );
+  return world.createBody(bodyDef)..createShape(shape, shapeDef);
+}</code></pre>
+<blockquote>
+    <p>
+        <strong>Cuidado con la densidad en cuerpos dinámicos</strong>: en tutoriales antiguos era común poner
+        <code>density: 0</code> en un cuerpo <code>BodyType.dynamic</code>. En Box2D v3 un cuerpo dinámico necesita
+        <code>density &gt; 0</code> (por defecto <code>1</code>) para que la gravedad y los impulsos funcionen bien.
+    </p>
+</blockquote>
+
+<h2>
+    3. ContactCallbacks: ¿por qué no se disparan las colisiones?
+</h2>
+<p>
+    Si copias un ejemplo antiguo que usa <code>with ContactCallbacks</code> y notas que <code>beginContact</code> o
+    <code>endContact</code> nunca se ejecutan, casi siempre se debe a una de estas dos razones:
+</p>
+<ol>
+    <li>Falta <code>userData: this</code> en el <code>BodyDef</code>.</li>
+    <li>Falta <code>enableContactEvents: true</code> en el <code>ShapeDef</code> (obligatorio en Box2D v3 cuando sobrescribes <code>createBody()</code>).</li>
+</ol>
+<p>
+    Si además el cuerpo es un sensor (<code>isSensor: true</code>), activa también <code>enableSensorEvents: true</code>.
+</p>
+
+<h2>
+    4. Filtros de colisión (ContactFilter → customFilterCallback)
+</h2>
+<p>
+    Si un ejemplo antiguo crea una clase que implementa <code>ContactFilter</code> y la registra con
+    <code>world.physicsWorld.setContactFilter(...)</code>, reemplázalo por <code>world.customFilterCallback</code>
+    directamente en <code>onLoad()</code> (después de <code>await super.onLoad()</code>):
+</p>
+<pre><code class="language-plaintext">world.customFilterCallback = (Shape shapeA, Shape shapeB) {
+  final userDataA = shapeA.body.userData;
+  final userDataB = shapeB.body.userData;
+  if ((userDataA is PlayerBody &amp;&amp; userDataB is GroundBody) ||
+      (userDataA is GroundBody &amp;&amp; userDataB is PlayerBody)) {
+    if (_playerBody.movementType == MovementType.jump) {
+      return false;
+    }
+  }
+  return true;
+};</code></pre>
+<p>
+    Comprueba siempre ambos órdenes (<code>A/B</code> y <code>B/A</code>), ya que Box2D v3 puede entregar los shapes en
+    cualquier orden.
+</p>
+
+<h2>
+    5. Errores silenciosos al modificar posición o velocidad
+</h2>
+<p>
+    En la versión actual, <code>body.linearVelocity</code> y <code>body.position</code> devuelven una <strong>copia
+    nueva</strong> de <code>Vector2</code> leída desde el motor nativo. Por eso, el código antiguo que modifica solo un
+    eje <strong>no tiene efecto</strong>:
+</p>
+<pre><code class="language-plaintext">// NO funciona en forge2d 0.15+:
+body.linearVelocity.x = 15;
+body.position.x += 5 * dt;
+
+// SÍ funciona:
+body.linearVelocity = Vector2(15, body.linearVelocity.y);
+body.setTransform(Vector2(body.position.x + 5 * dt, body.position.y), const Rot.identity());</code></pre>
+<p>
+    Y si ves ejemplos antiguos que llaman a <code>body.setTransform(body.position, 0)</code> dentro de
+    <code>update()</code> solo para mantener el personaje recto sin rotar, es mejor eliminarlo de <code>update()</code>
+    y colocar <code>fixedRotation: true</code> en el <code>BodyDef</code>.
+</p>
+
+<h2>
+    6. Imports obsoletos o internos
+</h2>
+<ul>
+    <li>Si ves <code>import 'package:forge2d/src/dynamics/body.dart';</code> o <code>import 'package:flame_forge2d/body_component.dart';</code>, bórralos: basta con <code>import 'package:flame_forge2d/flame_forge2d.dart';</code>.</li>
+    <li>Si ves <code>import 'package:flutter/src/services/raw_keyboard.dart';</code> o <code>keyboard_key.g.dart</code>, reemplázalos por <code>import 'package:flutter/services.dart';</code>.</li>
+    <li>En versiones recientes de Flutter (3.47+), si <code>package:flutter/material.dart</code> marca advertencia de deprecación, sustitúyelo por <code>package:material_ui/material_ui.dart</code>.</li>
+</ul>
