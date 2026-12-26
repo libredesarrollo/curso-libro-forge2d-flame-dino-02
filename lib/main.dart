@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dino02/components/character.dart';
 import 'package:dino02/components/ground.dart';
 import 'package:dino02/components/player.dart';
+import 'package:dino02/debug_config.dart';
 import 'package:flame/components.dart';
 import 'package:flame/events.dart';
 import 'package:flame/game.dart';
@@ -36,6 +37,11 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
         camera.viewfinder.anchor = Anchor.center;
       });
     });
+
+    // Contador de FPS opcional, controlado desde DebugConfig.
+    if (DebugConfig.showFps) {
+      camera.viewport.add(FpsTextComponent(position: Vector2(10, 10)));
+    }
 
     world.customFilterCallback = (shapeA, shapeB) {
       final userDataA = shapeA.body.userData;

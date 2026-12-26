@@ -114,6 +114,7 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     // hay que esperarlo antes de leer la posición del jugador.
     await super.onLoad();
     // renderBody = false;
+    // El hitbox del cuerpo físico se muestra u oculta desde DebugConfig.
     renderBody = DebugConfig.showHitboxes;
     playerComponent = PlayerComponent();
     add(playerComponent);
@@ -347,7 +348,9 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       _raycastPulseTimer += dt;
       if (_raycastPulseTimer >= _raycastPulseInterval) {
         _raycastPulseTimer -= _raycastPulseInterval;
-        _jumpRaycast?.pulse();
+        if (DebugConfig.showRaycast) {
+          _jumpRaycast?.pulse();
+        }
         _shadow?.pulse();
       }
     } else {
@@ -446,20 +449,22 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       return 0; // primer suelo/plataforma encontrado
     });
 
-    // Log de depuración opcional: descomentar para ver a qué cuerpo golpeó
-    // cada candidato (userData es PlayerBody o GroundBody en este proyecto).
-    for (final candidate in world.castRayAll(origin, translation)) {
-      final hitBody = candidate.shape.body;
-      final owner = hitBody.userData;
-      print(''
-          'owner=${owner?.runtimeType}, '
-          'name=${hitBody.name}, '
-          'shape=${candidate.shape.type}, '
-          'point=${candidate.point}, '
-          'normal=${candidate.normal}, '
-          'fraction=${candidate.fraction}, '
-          'distancia=${candidate.fraction * maxDistance}, '
-          'bodyPos=${hitBody.position}');
+    // Log de depuración opcional: se activa con DebugConfig.showLogs para ver
+    // a qué cuerpo golpeó cada candidato (userData es PlayerBody o GroundBody).
+    if (DebugConfig.showLogs) {
+      for (final candidate in world.castRayAll(origin, translation)) {
+        final hitBody = candidate.shape.body;
+        final owner = hitBody.userData;
+        print(''
+            'owner=${owner?.runtimeType}, '
+            'name=${hitBody.name}, '
+            'shape=${candidate.shape.type}, '
+            'point=${candidate.point}, '
+            'normal=${candidate.normal}, '
+            'fraction=${candidate.fraction}, '
+            'distancia=${candidate.fraction * maxDistance}, '
+            'bodyPos=${hitBody.position}');
+      }
     }
 
     // Si no hay suelo a la distancia máxima, el haz termina igual en maxDistance.
@@ -473,6 +478,17 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       _shadow?.setFromRaycast(end, heightAboveGround);
     } else {
       _shadow?.hide();
+    }
+
+    // El haz visual solo se crea/actualiza si el flag de debug lo permite.
+    // El cálculo del rayo y la sombra se mantienen siempre porque alimentan
+    // la retroalimentación de aterrizaje.
+    if (!DebugConfig.showRaycast) {
+      if (_jumpRaycast != null) {
+        _jumpRaycast!.fadeOut();
+        _jumpRaycast = null;
+      }
+      return;
     }
 
     final effect = _jumpRaycast;
