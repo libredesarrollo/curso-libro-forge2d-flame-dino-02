@@ -1,0 +1,667 @@
+<h1>
+    Anexo: Efecto de raycast al saltar
+</h1>
+<p>
+    Este documento explica, de forma sencilla, el efecto que se agregó al personaje cuando salta.
+</p>
+
+<h2>
+    ¿Qué es un raycast?
+</h2>
+<p>
+    Es como lanzar una línea recta invisible desde el personaje para preguntar: «¿qué hay en esta dirección y a qué
+    distancia?». Si la línea choca con algo, el juego nos dice dónde tocó. No mueve ni empuja nada: solo mira.
+</p>
+<p>
+    En este juego la línea se lanza hacia abajo cada vez que el personaje salta o hace el doble salto.
+</p>
+
+<h2>
+    ¿Qué se ve en pantalla?
+</h2>
+<ul>
+    <li>
+        Al saltar aparece un rayo de color cian que baja desde el personaje.
+    </li>
+    <li>
+        Si abajo hay suelo o una plataforma, al final del rayo aparece un punto amarillo que marca el lugar del
+        impacto.
+    </li>
+    <li>
+        Si no hay nada abajo, el rayo baja hasta una distancia límite y desaparece.
+    </li>
+    <li>
+        El efecto dura un instante y se apaga solo, sin dejar nada guardado.
+    </li>
+</ul>
+
+<h2>
+    ¿Cómo funciona, paso a paso?
+</h2>
+<ol>
+    <li>
+        El jugador presiona espacio o la flecha arriba y el personaje salta (o hace el doble salto).
+    </li>
+    <li>
+        En ese mismo momento se lanza la línea hacia abajo desde el centro del personaje.
+    </li>
+    <li>
+        La línea se ignora a sí misma: como nace dentro del personaje, primero «toca» al propio personaje, y eso se
+        descarta para seguir bajando.
+    </li>
+    <li>
+        Al encontrar el suelo, se guarda el punto exacto donde tocó y se dibuja el rayo hasta ahí, con el punto
+        amarillo en el impacto.
+    </li>
+    <li>
+        Después de unas décimas de segundo el dibujo se desvanece y se borra.
+    </li>
+</ol>
+
+<h2>
+    ¿Por qué se lanza desde el centro y no desde los pies?
+</h2>
+<p>
+    Al probar se encontraron dos detalles importantes:
+</p>
+<ul>
+    <li>
+        Si la línea nacía muy arriba, dentro del personaje, chocaba con el propio personaje y nunca llegaba al suelo.
+    </li>
+    <li>
+        Si la línea nacía apenas debajo de los pies, como el suelo es una línea muy fina, la línea ya había pasado el
+        suelo y tampoco lo detectaba.
+    </li>
+</ul>
+<p>
+    Por eso ahora nace en el centro del personaje y simplemente se ignora al personaje mismo. Así funciona tanto
+    cuando está parado sobre el suelo como cuando está en el aire.
+</p>
+
+<h2>
+    ¿Dónde está el código?
+</h2>
+<ul>
+    <li>
+        <code>lib/components/player.dart</code>: la función <code>_spawnJumpRaycast()</code> lanza la línea hacia abajo
+        y decide dónde termina. Se llama al hacer el salto normal y el doble salto.
+    </li>
+    <li>
+        <code>lib/components/jump_raycast_effect.dart</code>: dibuja el rayo cian y el punto amarillo, y hace que
+        desaparezca solo.
+    </li>
+</ul>
+<p>
+    Este efecto no cambia la forma de saltar ni cómo se detecta el suelo para los saltos; solo observa y dibuja.
+</p>
+
+<h2>
+    ¿Para qué nos puede servir?
+</h2>
+<ul>
+    <li>
+        <strong>Ver la distancia al suelo</strong>: saber cuánto falta para aterrizar y usar ese dato para animaciones
+        o para un aterrizaje más suave.
+    </li>
+    <li>
+        <strong>Detectar precipicios o huecos</strong>: antes de correr hacia un vacío, preguntar si hay suelo adelante
+        y evitar caer (o avisar al jugador).
+    </li>
+    <li>
+        <strong>Encontrar plataformas</strong>: saber si debajo hay una plataforma segura o solo un hueco.
+    </li>
+    <li>
+        <strong>Más efectos visuales</strong>: chispas, polvo o un anillo en el punto exacto donde cae el rayo; una
+        mira o «escáner» que ilumine el suelo cercano.
+    </li>
+    <li>
+        <strong>Revisar si hay techo</strong>: lanzar la línea hacia arriba para impedir un salto si hay algo encima.
+    </li>
+    <li>
+        <strong>Para enemigos o ayudas</strong>: que un enemigo sepa dónde está el piso antes de moverse, o que un
+        objeto siga el terreno a cierta altura.
+    </li>
+</ul>
+
+<h2>
+    Cómo ajustarlo rápido
+</h2>
+<ul>
+    <li>
+        En <code>player.dart</code>, <code>maxDistance = 35.0</code> controla cuánto baja la línea (5 para salir del
+        personaje y 30 por debajo de los pies).
+    </li>
+    <li>
+        En <code>jump_raycast_effect.dart</code>, <code>lifetime = 0.35</code> controla cuánto tiempo dura visible, y
+        los colores <code>0xFF4DF3FF</code> (rayo) y <code>0xFFFFF176</code> (impacto) se pueden cambiar a gusto.
+    </li>
+    <li>
+        Si quieres ver por consola con qué objeto chocó la línea, en <code>player.dart</code> hay un bloque de
+        <code>print</code> de depuración que puedes activar o comentar cuando no lo necesites.
+    </li>
+</ul>
+
+<h2>
+    Código: archivo nuevo <code>lib/components/jump_raycast_effect.dart</code>
+</h2>
+<p>
+    Este archivo solo dibuja el rayo y el punto de impacto, y borra el dibujo cuando termina.
+</p>
+<pre><code class="language-plaintext">import 'dart:ui';
+
+import 'package:flame/components.dart';
+
+/// Efecto visual que dibuja el rayo lanzado al saltar.
+///
+/// Se agrega directamente al `world`, por lo que [start], [end] y [hitPoint]
+/// están en coordenadas del mundo físico (metros), no en píxeles de pantalla.
+/// Se elimina solo cuando termina su duración.
+class JumpRaycastEffect extends PositionComponent {
+  JumpRaycastEffect({
+    required this.start,
+    required this.end,
+    this.hitPoint,
+    this.lifetime = 0.35,
+  }) : super(position: Vector2.zero(), anchor: Anchor.topLeft);
+
+  /// Origen del rayo (centro del jugador).
+  final Vector2 start;
+
+  /// Punto donde termina el haz: impacto detectado o longitud máxima del rayo.
+  final Vector2 end;
+
+  /// Punto de impacto en el suelo/plataforma; `null` si el rayo no chocó.
+  final Vector2? hitPoint;
+
+  /// Duración del efecto en segundos antes de desaparecer.
+  final double lifetime;
+
+  double _elapsed = 0;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    _elapsed += dt;
+    // Al cumplir la duración, el componente se quita del world automáticamente.
+    if (_elapsed >= lifetime) {
+      removeFromParent();
+    }
+  }
+
+  @override
+  void render(Canvas canvas) {
+    super.render(canvas);
+
+    // Progreso [0..1] y opacidad inversa para el fundido del efecto.
+    final t = (_elapsed / lifetime).clamp(0.0, 1.0);
+    final alpha = (1.0 - t).clamp(0.0, 1.0);
+    if (alpha &lt;= 0) return;
+
+    // Haz del raycast (color cian, grosor en unidades del mundo).
+    final beamPaint = Paint()
+      ..color = const Color(0xFF4DF3FF).withValues(alpha: alpha * 0.9)
+      ..strokeWidth = 0.12
+      ..style = PaintingStyle.stroke;
+
+    canvas.drawLine(Offset(start.x, start.y), Offset(end.x, end.y), beamPaint);
+
+    // Si hubo impacto, dibujamos un anillo que se expande en el punto de choque.
+    final impact = hitPoint;
+    if (impact != null) {
+      final radius = 0.35 + (t * 0.35);
+      final ringPaint = Paint()
+        ..color = const Color(0xFFFFF176).withValues(alpha: alpha)
+        ..strokeWidth = 0.1
+        ..style = PaintingStyle.stroke;
+      final fillPaint = Paint()
+        ..color = const Color(0xFFFFF176).withValues(alpha: alpha * 0.25)
+        ..style = PaintingStyle.fill;
+
+      final center = Offset(impact.x, impact.y);
+      canvas.drawCircle(center, radius, fillPaint);
+      canvas.drawCircle(center, radius, ringPaint);
+    }
+  }
+}</code></pre>
+
+<h2>
+    Código: uso en <code>lib/components/player.dart</code>
+</h2>
+<p>
+    Primero se importa el archivo nuevo (junto a los demás imports del archivo):
+</p>
+<pre><code class="language-plaintext">import 'package:dino02/components/jump_raycast_effect.dart';</code></pre>
+
+<p>
+    Dentro de <code>onKeyEvent</code>, en la parte del salto y doble salto, se llama a
+    <code>_spawnJumpRaycast()</code> en ambos casos:
+</p>
+<pre><code class="language-plaintext">    // JUMP / DOUBLE JUMP
+    if ((keysPressed.contains(LogicalKeyboardKey.space) ||
+            keysPressed.contains(LogicalKeyboardKey.arrowUp)) &&
+        event is KeyDownEvent) {
+      print(_groundSensor.onGround.toString());
+      if (_groundSensor.onGround) {
+        // salto simple
+        movementType = MovementType.jump;
+        _playerMove.y = _playerNormalJump;
+        _doubleJump = false;
+        _elapseTimeToDoubleJump = 0;
+        // dispara el raycast visual hacia abajo al saltar
+        _spawnJumpRaycast();
+      } else if (_elapseTimeToDoubleJump >= _timeToDoubleJump &amp;&amp; !_doubleJump) {
+        // doble salto
+        _doubleJump = true;
+        movementType = MovementType.jump;
+        _playerMove.y = _playerNormalJump;
+        // también se dispara en el doble salto
+        _spawnJumpRaycast();
+      }
+    }</code></pre>
+
+<p>
+    Y esta es la función que lanza la línea hacia abajo, encuentra el suelo y crea el efecto:
+</p>
+<pre><code class="language-plaintext">  /// Lanza un raycast real hacia abajo desde el centro del jugador y crea el
+  /// efecto visual hasta el suelo (o hasta la distancia máxima si no hay impacto).
+  /// Solo detecta: no modifica la física ni el sensor de contactos del salto.
+  void _spawnJumpRaycast() {
+    // Origen en el CENTRO del cuerpo, no justo bajo los pies:
+    // GroundBody es un Segment (sin grosor) y al estar apoyado el jugador la
+    // base coincide con ese segmento. Si el rayo naciera por debajo de la base
+    // (p. ej. upperBound.y + 0.1), cruzaría el suelo sin chocar y no lo detectaría.
+    // Al nacer dentro del propio PlayerBody, el callback ignora el auto-impacto
+    // (fraction=0, normal=[0,0]) y deja seguir el rayo hacia el suelo.
+    // En este juego +Y es hacia abajo (gravedad = Vector2(0, 40)).
+    final origin = body.position.clone();
+    const maxDistance = 35.0; // 5 para salir del cuerpo + 30 por debajo de los pies
+    // castRay recibe una traslación (longitud del rayo), no un punto final.
+    final translation = Vector2(0, maxDistance);
+
+    // -1 ignora el hit y continúa el rayo; 0 se detiene en el primer hit válido.
+    RayHit? hit;
+    world.castRay(origin, translation, (candidate) {
+      if (candidate.shape.body.userData == this) {
+        return -1; // ignorar el propio jugador
+      }
+      hit = candidate;
+      return 0; // primer suelo/plataforma encontrado
+    });
+
+    // Log de depuración opcional: descomentar para ver a qué cuerpo golpeó
+    // cada candidato (userData es PlayerBody o GroundBody en este proyecto).
+    for (final candidate in world.castRayAll(origin, translation)) {
+      final hitBody = candidate.shape.body;
+      final owner = hitBody.userData;
+      print(''
+          'owner=${owner?.runtimeType}, '
+          'name=${hitBody.name}, '
+          'shape=${candidate.shape.type}, '
+          'point=${candidate.point}, '
+          'normal=${candidate.normal}, '
+          'fraction=${candidate.fraction}, '
+          'distancia=${candidate.fraction * maxDistance}, '
+          'bodyPos=${hitBody.position}');
+    }
+
+    // Si no hay suelo a la distancia máxima, el haz termina igual en maxDistance.
+    final end = hit?.point.clone() ?? (origin + translation);
+    world.add(
+      JumpRaycastEffect(
+        start: origin.clone(),
+        end: end,
+        hitPoint: hit?.point.clone(),
+      ),
+    );
+  }</code></pre>
+
+<h1>
+    Anexo: versión en tiempo real del raycast al saltar
+</h1>
+<p>
+    La implementación anterior dibujaba un solo rayo en el instante del salto. Como el personaje se mueve muy rápido,
+    el rayo se quedaba atrás y se perdía la traza. Esta variante mantiene el haz vivo durante todo el salto.
+</p>
+
+<h2>
+    ¿Qué cambia?
+</h2>
+<ul>
+    <li>
+        El raycast se calcula <strong>en cada frame</strong> mientras el personaje está en el aire, así el haz siempre
+        sale del personaje y el punto amarillo toca el suelo real.
+    </li>
+    <li>
+        Se reutiliza <strong>un solo dibujo</strong> (un solo componente) en vez de crear uno nuevo por salto.
+    </li>
+    <li>
+        Cada <strong>0.2 segundos</strong> se emite un pulso: el anillo amarillo vuelve a expandirse y queda un
+        <strong>eco tenue</strong> del haz anterior, como una estela de radar. Máximo 3 ecos a la vez para que no se
+        sature la pantalla.
+    </li>
+    <li>
+        Al aterrizar el haz <strong>se desvanece</strong> en vez de desaparecer de golpe.
+    </li>
+</ul>
+
+<h2>
+    Código: <code>lib/components/jump_raycast_effect.dart</code> (versión en tiempo real)
+</h2>
+<pre><code class="language-plaintext">import 'dart:ui';
+
+import 'package:flame/components.dart';
+
+/// Efecto visual que dibuja el rayo lanzado al saltar.
+///
+/// Se agrega directamente al `world`, por lo que [start], [end] y [hitPoint]
+/// están en coordenadas del mundo físico (metros), no en píxeles de pantalla.
+/// El jugador reutiliza un único componente y llama a [setRay] en cada frame
+/// para que el haz lo siga en tiempo real; [pulse] guarda un eco tenue y
+/// reinicia el anillo de impacto cada 0.2 s; [fadeOut] lo desvanece al aterrizar.
+class JumpRaycastEffect extends PositionComponent {
+  JumpRaycastEffect({
+    required Vector2 start,
+    required Vector2 end,
+    Vector2? hitPoint,
+    this.pulseInterval = 0.2,
+    this.echoLifetime = 0.25,
+    this.fadeDuration = 0.2,
+  })  : start = start.clone(),
+        end = end.clone(),
+        hitPoint = hitPoint?.clone(),
+        super(position: Vector2.zero(), anchor: Anchor.topLeft);
+
+  /// Origen del rayo (centro del jugador) en el último frame.
+  Vector2 start;
+
+  /// Punto donde termina el haz: impacto detectado o longitud máxima del rayo.
+  Vector2 end;
+
+  /// Punto de impacto en el suelo/plataforma; `null` si el rayo no chocó.
+  Vector2? hitPoint;
+
+  /// Cada cuántos segundos se reinicia el pulso y se guarda un eco.
+  final double pulseInterval;
+
+  /// Cuánto tarda en desaparecer un eco.
+  final double echoLifetime;
+
+  /// Cuánto tarda en desvanecerse el haz al aterrizar.
+  final double fadeDuration;
+
+  /// Máximo de ecos visibles a la vez (para no saturar la pantalla).
+  static const int maxEchos = 3;
+
+  double _pulseElapsed = 0;
+  bool _fading = false;
+  double _fadeElapsed = 0;
+  final List&lt;_RayEcho&gt; _echos = [];
+
+  /// Actualiza la geometría del haz con el último raycast y cancela el fundido
+  /// si el jugador volvió a saltar antes de que terminara.
+  void setRay(Vector2 start, Vector2 end, Vector2? hitPoint) {
+    this.start = start.clone();
+    this.end = end.clone();
+    this.hitPoint = hitPoint?.clone();
+    _fading = false;
+    _fadeElapsed = 0;
+  }
+
+  /// Reinicia el anillo de impacto y guarda un eco tenue del haz anterior.
+  void pulse() {
+    _echos.add(_RayEcho(
+      start: start.clone(),
+      end: end.clone(),
+      hitPoint: hitPoint?.clone(),
+    ));
+    if (_echos.length &gt; maxEchos) {
+      _echos.removeAt(0);
+    }
+    _pulseElapsed = 0;
+  }
+
+  /// Empieza el desvanecimiento al aterrizar; el componente se borra solo.
+  void fadeOut() =&gt; _fading = true;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+
+    _pulseElapsed += dt;
+    for (var i = _echos.length - 1; i &gt;= 0; i--) {
+      _echos[i].elapsed += dt;
+      if (_echos[i].elapsed &gt;= echoLifetime) {
+        _echos.removeAt(i);
+      }
+    }
+
+    if (_fading) {
+      _fadeElapsed += dt;
+      if (_fadeElapsed &gt;= fadeDuration) {
+        removeFromParent();
+      }
+    }
+  }
+
+  @override
+  void render(Canvas canvas) {
+    super.render(canvas);
+
+    // Ecos tenues de pulsos anteriores (estela tipo radar).
+    for (final echo in _echos) {
+      final echoAlpha = (1.0 - (echo.elapsed / echoLifetime).clamp(0.0, 1.0));
+      final echoPaint = Paint()
+        ..color = const Color(0xFF4DF3FF).withValues(alpha: echoAlpha * 0.18)
+        ..strokeWidth = 0.06
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(
+        Offset(echo.start.x, echo.start.y),
+        Offset(echo.end.x, echo.end.y),
+        echoPaint,
+      );
+
+      final echoImpact = echo.hitPoint;
+      if (echoImpact != null) {
+        final dotPaint = Paint()
+          ..color = const Color(0xFFFFF176).withValues(alpha: echoAlpha * 0.2)
+          ..style = PaintingStyle.fill;
+        canvas.drawCircle(
+          Offset(echoImpact.x, echoImpact.y),
+          0.15,
+          dotPaint,
+        );
+      }
+    }
+
+    // Opacidad del haz vivo: fija mientras salta, decreciente al aterrizar.
+    final fade = _fading
+        ? 1.0 - (_fadeElapsed / fadeDuration).clamp(0.0, 1.0)
+        : 1.0;
+    if (fade &lt;= 0) return;
+
+    final beamPaint = Paint()
+      ..color = const Color(0xFF4DF3FF).withValues(alpha: fade * 0.9)
+      ..strokeWidth = 0.12
+      ..style = PaintingStyle.stroke;
+
+    canvas.drawLine(Offset(start.x, start.y), Offset(end.x, end.y), beamPaint);
+
+    // Anillo de impacto: se expande y se apaga en cada pulso de 0.2 s.
+    final impact = hitPoint;
+    if (impact != null) {
+      final t = (_pulseElapsed / pulseInterval).clamp(0.0, 1.0);
+      final ringAlpha = (1.0 - t) * fade;
+      final radius = 0.35 + (t * 0.35);
+      final ringPaint = Paint()
+        ..color = const Color(0xFFFFF176).withValues(alpha: ringAlpha)
+        ..strokeWidth = 0.1
+        ..style = PaintingStyle.stroke;
+      final fillPaint = Paint()
+        ..color = const Color(0xFFFFF176).withValues(alpha: ringAlpha * 0.25)
+        ..style = PaintingStyle.fill;
+
+      final center = Offset(impact.x, impact.y);
+      canvas.drawCircle(center, radius, fillPaint);
+      canvas.drawCircle(center, radius, ringPaint);
+    }
+  }
+}
+
+/// Copia de una posición del haz para dibujar la estela de pulsos anteriores.
+class _RayEcho {
+  _RayEcho({
+    required this.start,
+    required this.end,
+    this.hitPoint,
+  });
+
+  final Vector2 start;
+  final Vector2 end;
+  final Vector2? hitPoint;
+  double elapsed = 0;
+}</code></pre>
+
+<h2>
+    Código: cambios en <code>lib/components/player.dart</code>
+</h2>
+<p>
+    1. Campos nuevos dentro de <code>PlayerBody</code>:
+</p>
+<pre><code class="language-plaintext">  //*** raycast de suelo en tiempo real mientras el jugador está en el aire
+  static const double _raycastPulseInterval = 0.2;
+  JumpRaycastEffect? _jumpRaycast;
+  double _raycastPulseTimer = 0;</code></pre>
+
+<p>
+    2. En <code>onKeyEvent</code>, el salto y el doble salto llaman a <code>_updateJumpRaycast()</code> para que el
+    haz aparezca al instante, sin esperar al primer frame en el aire:
+</p>
+<pre><code class="language-plaintext">    // JUMP / DOUBLE JUMP
+    if ((keysPressed.contains(LogicalKeyboardKey.space) ||
+            keysPressed.contains(LogicalKeyboardKey.arrowUp)) &amp;&amp;
+        event is KeyDownEvent) {
+      print(_groundSensor.onGround.toString());
+      if (_groundSensor.onGround) {
+        // salto simple
+        movementType = MovementType.jump;
+        _playerMove.y = _playerNormalJump;
+        _doubleJump = false;
+        _elapseTimeToDoubleJump = 0;
+        // crea/actualiza el raycast visual hacia abajo al instante
+        _updateJumpRaycast();
+      } else if (_elapseTimeToDoubleJump &gt;= _timeToDoubleJump &amp;&amp; !_doubleJump) {
+        // doble salto
+        _doubleJump = true;
+        movementType = MovementType.jump;
+        _playerMove.y = _playerNormalJump;
+        // también se activa en el doble salto
+        _updateJumpRaycast();
+      }
+    }</code></pre>
+
+<p>
+    3. Dentro de <code>update(double dt)</code>, después del temporizador del doble salto, se mantiene el haz en
+    tiempo real y se emite el pulso cada 0.2 s:
+</p>
+<pre><code class="language-plaintext">    // Raycast en tiempo real: se recalcula cada frame para que el haz siga al
+    // jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo de impacto).
+    if (!_groundSensor.onGround) {
+      _updateJumpRaycast();
+      _raycastPulseTimer += dt;
+      if (_raycastPulseTimer &gt;= _raycastPulseInterval) {
+        _raycastPulseTimer -= _raycastPulseInterval;
+        _jumpRaycast?.pulse();
+      }
+    } else if (_jumpRaycast != null) {
+      // Al aterrizar el haz se desvanece en vez de cortarse de golpe.
+      _jumpRaycast!.fadeOut();
+      _jumpRaycast = null;
+      _raycastPulseTimer = 0;
+    }</code></pre>
+
+<p>
+    4. La función <code>_updateJumpRaycast()</code> reemplaza a <code>_spawnJumpRaycast()</code>: calcula el rayo
+    igual que antes, pero reutiliza el mismo efecto en vez de crear uno nuevo:
+</p>
+<pre><code class="language-plaintext">  @override
+  void onRemove() {
+    // Si el jugador sale del mundo, el haz también debe desaparecer.
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    super.onRemove();
+  }
+
+  /// Lanza un raycast real hacia abajo desde el centro del jugador y actualiza
+  /// el único efecto visual (haz hasta el suelo o hasta la distancia máxima).
+  /// Se llama al saltar y en cada frame mientras está en el aire.
+  /// Solo detecta: no modifica la física ni el sensor de contactos del salto.
+  void _updateJumpRaycast() {
+    // Origen en el CENTRO del cuerpo, no justo bajo los pies:
+    // GroundBody es un Segment (sin grosor) y al estar apoyado el jugador la
+    // base coincide con ese segmento. Si el rayo naciera por debajo de la base
+    // (p. ej. upperBound.y + 0.1), cruzaría el suelo sin chocar y no lo detectaría.
+    // Al nacer dentro del propio PlayerBody, el callback ignora el auto-impacto
+    // (fraction=0, normal=[0,0]) y deja seguir el rayo hacia el suelo.
+    // En este juego +Y es hacia abajo (gravedad = Vector2(0, 40)).
+    final origin = body.position.clone();
+    const maxDistance = 35.0; // 5 para salir del cuerpo + 30 por debajo de los pies
+    // castRay recibe una traslación (longitud del rayo), no un punto final.
+    final translation = Vector2(0, maxDistance);
+
+    // -1 ignora el hit y continúa el rayo; 0 se detiene en el primer hit válido.
+    RayHit? hit;
+    world.castRay(origin, translation, (candidate) {
+      if (candidate.shape.body.userData == this) {
+        return -1; // ignorar el propio jugador
+      }
+      hit = candidate;
+      return 0; // primer suelo/plataforma encontrado
+    });
+
+    // Log de depuración opcional: descomentar para ver a qué cuerpo golpeó
+    // cada candidato (userData es PlayerBody o GroundBody en este proyecto).
+    for (final candidate in world.castRayAll(origin, translation)) {
+      final hitBody = candidate.shape.body;
+      final owner = hitBody.userData;
+      print(''
+          'owner=${owner?.runtimeType}, '
+          'name=${hitBody.name}, '
+          'shape=${candidate.shape.type}, '
+          'point=${candidate.point}, '
+          'normal=${candidate.normal}, '
+          'fraction=${candidate.fraction}, '
+          'distancia=${candidate.fraction * maxDistance}, '
+          'bodyPos=${hitBody.position}');
+    }
+
+    // Si no hay suelo a la distancia máxima, el haz termina igual en maxDistance.
+    final end = hit?.point.clone() ?? (origin + translation);
+    final effect = _jumpRaycast;
+    if (effect == null) {
+      // Primer frame del salto: se crea un único componente y pulsa al instante.
+      _jumpRaycast = JumpRaycastEffect(
+        start: origin.clone(),
+        end: end,
+        hitPoint: hit?.point.clone(),
+      )..pulse();
+      world.add(_jumpRaycast!);
+    } else {
+      // Frames siguientes: reutilizamos el mismo componente para que el haz
+      // siga al jugador sin acumular efectos sueltos.
+      effect.setRay(origin.clone(), end, hit?.point.clone());
+    }
+  }</code></pre>
+
+<h2>
+    Ajustes rápidos de la versión en tiempo real
+</h2>
+<ul>
+    <li>
+        <code>_raycastPulseInterval = 0.2</code> en <code>player.dart</code> controla cada cuánto segundos late el
+        pulso y aparece un eco.
+    </li>
+    <li>
+        <code>echoLifetime = 0.25</code>, <code>fadeDuration = 0.2</code> y <code>maxEchos = 3</code> en
+        <code>jump_raycast_effect.dart</code> controlan la estela y el desvanecimiento al aterrizar.
+    </li>
+</ul>

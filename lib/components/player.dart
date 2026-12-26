@@ -22,25 +22,62 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
   bool get onGround => _groundSensor.onGround;
 
-  // bool _inGround = false;
+  //*** movimiento suave: el teclado se lee por frame en update(dt), no por evento
+  // Guardamos las teclas pulsadas para que update(dt) sea la única fuente de verdad.
+  final Set<LogicalKeyboardKey> _keysPressed = {};
+  final double _walkSpeed = 15.0;
+  final double _runSpeed = 45.0;
+  // Tasas de cambio de velocidad (m/s²): definen qué tan rápido arranca y frena.
+  final double _groundAcceleration = 90.0;
+  final double _groundFriction = 120.0;
+  // En el aire solo se permite girar o acelerar hasta _walkSpeed; el arrastre
+  // es muy bajo para no frenar la inercia de un salto corriendo o tras un dash.
+  final double _airAcceleration = 55.0;
+  final double _airDrag = 10.0;
 
-  //*** mobility
-  Vector2 _playerMove = Vector2.all(0);
-  final double _playerNormalVelocity = 15.0;
+  //*** salto, coyote time, jump buffer y salto variable
   final double _playerNormalJump = -25.0;
+  final double _doubleJumpVelocity = -22.0;
+  // Coyote time: margen tras dejar el borde en el que todavía se puede saltar.
+  final double _coyoteTime = 0.5;
+  // Jump buffer: si pulsas salto justo antes de aterrizar, se ejecuta al tocar suelo.
+  final double _jumpBufferTime = 0.12;
+  // Margen mínimo anti-doble-disparo para el doble salto (sin esperar 0.5 s).
+  static const double _doubleJumpMinDelay = 0.08;
+  // Salto variable: solo se recorta el salto si todavía subimos más rápido que
+  // 8 m/s (en este juego +Y es hacia abajo, por eso el valor es negativo).
+  final double _variableJumpCutVelocity = -8.0;
+  // Al soltar la tecla en ascenso, la velocidad vertical queda en este
+  // porcentaje (45 %): pulsación corta = salto bajo, mantenida = salto alto.
+  final double _variableJumpCutMultiplier = 0.45;
+  // Cuenta atrás del coyote time: se recarga al tocar suelo y baja con dt en
+  // el aire; mientras sea > 0 sigue permitido el salto normal tras un borde.
+  double _coyoteTimer = 0;
+  // Guarda la intención de saltar durante _jumpBufferTime; si aterrizamos
+  // antes de que llegue a 0, el salto se ejecuta automáticamente.
+  double _jumpBufferTimer = 0;
+  // Tiempo total acumulado en el aire; junto a _doubleJumpMinDelay evita que
+  // una sola pulsación cuente como salto normal y doble salto a la vez.
+  double _airTime = 0;
+  // Indica si ya se gastó el doble salto; se reinicia al volver al suelo.
+  bool _doubleJumpUsed = false;
 
-  //*** double jump
-  final double _timeToDoubleJump = .5;
-  double _elapseTimeToDoubleJump = 0;
-  bool _doubleJump = false;
-
-  // impulse
-  // final double _playerNormalImpulse = 2000.0;
-
-  //*** dash / impulse (acotado para no disparar la velocidad)
-  final double _dashMultiplier = 2.5;
+  //*** dash con cooldown (velocidad acotada para no disparar la física)
+  // Velocidad horizontal punta del impulso (m/s), muy por encima de correr
+  // pero acotada frente a la versión antigua (podía superar los 100 m/s).
+  final double _dashSpeed = 60.0;
+  // Duración del empujón; mientras _dashTimer > 0 no se aplica frenado ni
+  // aceleración horizontal para no estorbar el dash.
   final double _dashDuration = 0.15;
+  // Tiempo de recarga antes de poder volver a pulsar C.
+  final double _dashCooldown = 0.5;
+  // Cuenta atrás de la duración del dash en curso (0 = no hay dash activo).
   double _dashTimer = 0;
+  // Cuenta atrás del cooldown tras el dash (0 = ya se puede usar de nuevo).
+  double _dashCooldownTimer = 0;
+  // Sentido del impulso (+1 derecha, -1 izquierda) fijado al iniciar el dash;
+  // no cambia aunque sueltes la tecla de dirección a mitad del movimiento.
+  double _dashDirection = 1;
 
   //*** raycast de suelo en tiempo real mientras el jugador está en el aire
   static const double _raycastPulseInterval = 0.2;
@@ -80,138 +117,179 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     return world.createBody(bodyDef)..createShape(shape, shapeDef);
   }
 
+  /// Teclas de salto: Space, flecha arriba o W.
+  static bool _isJumpKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.keyW;
+  }
+
+  /// -1 si no hay tecla horizontal o si se pulsan izquierda y derecha a la vez
+  /// (así evitamos el conflicto de la vieja lógica donde siempre ganaba LEFT).
+  double _horizontalDirection() {
+    final left = _keysPressed.contains(LogicalKeyboardKey.arrowLeft) ||
+        _keysPressed.contains(LogicalKeyboardKey.keyA);
+    final right = _keysPressed.contains(LogicalKeyboardKey.arrowRight) ||
+        _keysPressed.contains(LogicalKeyboardKey.keyD);
+    if (left == right) return 0;
+    return right ? 1 : -1;
+  }
+
+  /// Correr con Shift izquierdo o derecho.
+  bool get _isRunning => _keysPressed.contains(LogicalKeyboardKey.shiftLeft) ||
+      _keysPressed.contains(LogicalKeyboardKey.shiftRight);
+
+  /// Mueve [current] hacia [target] sin pasarse, limitando el paso a [maxDelta].
+  /// Es la base de la aceleración y el frenado suaves.
+  static double _moveTowards(double current, double target, double maxDelta) {
+    final delta = target - current;
+    if (delta.abs() <= maxDelta) return target;
+    return current + delta.sign * maxDelta;
+  }
+
   @override
   bool onKeyEvent(KeyEvent event, Set<LogicalKeyboardKey> keysPressed) {
-    if (keysPressed.isEmpty) {
-      // if (_inGround) movementType = MovementType.idle;
-      // _playerMove = Vector2.all(0);
-      // body.linearVelocity = Vector2.all(0);
-      _playerMove.x = 0;
-      body.linearVelocity = Vector2(0, body.linearVelocity.y);
-      print(_groundSensor.onGround);
-      if (_groundSensor.onGround) {
-        movementType = MovementType.idle;
-      }
-      playerComponent.setMode(movementType);
-      return super.onKeyEvent(event, keysPressed);
-    }
+    // Guardamos el estado completo del teclado; update(dt) lo consulta cada frame.
+    _keysPressed
+      ..clear()
+      ..addAll(keysPressed);
 
-    // RIGHT
-    if (keysPressed.contains(LogicalKeyboardKey.arrowRight) ||
-        keysPressed.contains(LogicalKeyboardKey.keyD)) {
-      if (keysPressed.contains(LogicalKeyboardKey.shiftLeft)) {
-        // RUN
-        if (movementType != MovementType.jump &&
-            movementType != MovementType.fall) {
-          movementType = MovementType.runright;
-        }
-
-        _playerMove.x = _playerNormalVelocity * 3;
-      } else {
-        //WALK
-        if (movementType != MovementType.jump &&
-            movementType != MovementType.fall) {
-          movementType = MovementType.walkingright;
-        }
-        _playerMove.x = _playerNormalVelocity;
-      }
-    }
-    // LEFT
-    if (keysPressed.contains(LogicalKeyboardKey.arrowLeft) ||
-        keysPressed.contains(LogicalKeyboardKey.keyA)) {
-      if (keysPressed.contains(LogicalKeyboardKey.shiftLeft)) {
-        // RUN
-        if (movementType != MovementType.jump &&
-            movementType != MovementType.fall) {
-          movementType = MovementType.runleft;
-        }
-        _playerMove.x = -_playerNormalVelocity * 3;
-      } else {
-        //WALK
-        if (movementType != MovementType.jump &&
-            movementType != MovementType.fall) {
-          movementType = MovementType.walkingleft;
-        }
-        _playerMove.x = -_playerNormalVelocity;
+    // Solo acciones puntuales: ignoramos el auto-repeat del sistema operativo.
+    // El movimiento horizontal ya NO se decide aquí, sino en update(dt).
+    // KeyDownEvent no incluye las repeticiones del SO: ésas llegan como
+    // KeyRepeatEvent, así que ignorarlas es tan simple como filtrar por tipo.
+    if (event is KeyDownEvent) {
+      if (_isJumpKey(event.logicalKey)) {
+        // Guardamos la intención de saltar; update(dt) la consume con
+        // coyote time / jump buffer / doble salto según corresponda.
+        _jumpBufferTimer = _jumpBufferTime;
+      } else if (event.logicalKey == LogicalKeyboardKey.keyC) {
+        _tryDash();
       }
     }
 
-    // JUMP / DOUBLE JUMP
-    if ((keysPressed.contains(LogicalKeyboardKey.space) ||
-            keysPressed.contains(LogicalKeyboardKey.arrowUp)) &&
-        event is KeyDownEvent) {
-      print(_groundSensor.onGround.toString());
-      if (_groundSensor.onGround) {
-        // salto simple
-        movementType = MovementType.jump;
-        _playerMove.y = _playerNormalJump;
-        _doubleJump = false;
-        _elapseTimeToDoubleJump = 0;
-        // crea/actualiza el raycast visual hacia abajo al instante
-        _updateJumpRaycast();
-      } else if (_elapseTimeToDoubleJump >= _timeToDoubleJump && !_doubleJump) {
-        // doble salto
-        _doubleJump = true;
-        movementType = MovementType.jump;
-        _playerMove.y = _playerNormalJump;
-        // también se activa en el doble salto
-        _updateJumpRaycast();
+    // Salto variable: al soltar la tecla durante el ascenso cortamos parte de
+    // la velocidad vertical para poder hacer saltos cortos y largos.
+    if (event is KeyUpEvent && _isJumpKey(event.logicalKey)) {
+      final vy = body.linearVelocity.y;
+      if (vy < _variableJumpCutVelocity) {
+        body.linearVelocity = Vector2(
+          body.linearVelocity.x,
+          vy * _variableJumpCutMultiplier,
+        );
       }
     }
-    // if (keysPressed.contains((LogicalKeyboardKey.space))) {
-    //   movementType = MovementType.jump;
-    //   if (_inGround) {
-    //     _playerMove.y = _playerNormalJump;
-    //   } else if (_elapseTimeToDoubleJump >= _timeToDoubleJump && !_doubleJump) {
-    //     // in the air
-    //     // el usuario presiono la tecla para un doble salto
-    //     // paso el tiempo en el cual se puede usar el doble salto
-    //     // double jump active
-    //     _doubleJump = true;
-    //     _playerMove.y = _playerNormalJump;
-    //   } else {
-    //     // reset the jump
-    //     _playerMove = Vector2.all(0);
-    //   }
-    // }
 
-    // IMPULSE
-    // DASH (KeyC)
-    if (keysPressed.contains(LogicalKeyboardKey.keyC) &&
-        event is KeyDownEvent &&
-        _dashTimer <= 0) {
-      final dir = _playerMove.x != 0
-          ? _playerMove.x.sign
-          : (playerComponent.right ? 1.0 : -1.0);
-      _playerMove.x = dir * _playerNormalVelocity * _dashMultiplier;
-      _dashTimer = _dashDuration;
-    }
-    // // // if (keysPressed.contains(LogicalKeyboardKey.keyC)) {
-    // // //   _playerMove.x *= _playerNormalImpulse;
-    // // // }
-
-    playerComponent.setMode(movementType);
     return super.onKeyEvent(event, keysPressed);
+  }
+
+  /// Inicia el dash solo desde el suelo y si no está activo ni en recarga.
+  /// En el aire no tiene sentido ganar velocidad de golpe: se preserva la
+  /// inercia del salto o del propio dash iniciado antes de despegar.
+  void _tryDash() {
+    if (!_groundSensor.onGround || _dashTimer > 0 || _dashCooldownTimer > 0) {
+      return;
+    }
+    final dir = _horizontalDirection();
+    // Si no hay dirección pulsada, avanza hacia donde mira el personaje.
+    _dashDirection = dir != 0 ? dir : (playerComponent.right ? 1.0 : -1.0);
+    _dashTimer = _dashDuration;
+    _dashCooldownTimer = _dashCooldown;
+    // El impulso se aplica de golpe, pero al terminar el dash la velocidad
+    // vuelve al objetivo suavemente en vez de cortarse en seco.
+    body.linearVelocity = Vector2(
+      _dashDirection * _dashSpeed,
+      body.linearVelocity.y,
+    );
+  }
+
+  /// Ejecuta un salto (normal, de coyote o doble) y activa el raycast visual.
+  void _executeJump(double velocityY) {
+    body.linearVelocity = Vector2(body.linearVelocity.x, velocityY);
+    _jumpBufferTimer = 0;
+    _coyoteTimer = 0;
+    // Limpiamos el contador de contactos para que un contacto residual del
+    // suelo no cancele el despegue en el mismo frame.
+    _groundSensor.reset();
+    movementType = MovementType.jump;
+    playerComponent.setMode(movementType);
+    _updateJumpRaycast();
   }
 
   @override
   void update(double dt) {
+    //*** 1. Temporizadores de estado
     if (_dashTimer > 0) {
       _dashTimer = (_dashTimer - dt).clamp(0, _dashDuration);
     }
+    if (_dashCooldownTimer > 0) {
+      _dashCooldownTimer = (_dashCooldownTimer - dt).clamp(0, _dashCooldown);
+    }
+    if (_groundSensor.onGround) {
+      // En suelo se recargan el coyote time y el doble salto.
+      _coyoteTimer = _coyoteTime;
+      _airTime = 0;
+      _doubleJumpUsed = false;
+    } else {
 
-    // Double jump timer
-    if (!_groundSensor.onGround &&
-        (movementType == MovementType.jump ||
-            movementType == MovementType.fall)) {
-      _elapseTimeToDoubleJump += dt;
-    } else if (_groundSensor.onGround) {
-      _elapseTimeToDoubleJump = 0;
-      _doubleJump = false;
+      // Resta el tiempo transcurrido en este frame (dt, por ejemplo 0.016 s a 60 FPS) 
+      //al margen de coyote time.
+      // evita que baje de 0 (o que supere el máximo). Cuando llega a 0, ya expiró la 
+      //ventana para hacer el salto normal tras dejar el borde.
+      _coyoteTimer = (_coyoteTimer - dt).clamp(0, _coyoteTime);
+
+      // va contando cuanto tiempo lleva en el aire
+      _airTime += dt;
+    }
+    if (_jumpBufferTimer > 0) {
+      _jumpBufferTimer = (_jumpBufferTimer - dt).clamp(0, _jumpBufferTime);
     }
 
-    // Raycast en tiempo real: se recalcula cada frame para que el haz siga al
-    // jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo de impacto).
+    //*** 2. Consumo del jump buffer
+    if (_jumpBufferTimer > 0 && (_groundSensor.onGround || _coyoteTimer > 0)) {
+      // Salto normal o desde el coyote time (justo tras dejar un borde).
+      _executeJump(_playerNormalJump);
+      _doubleJumpUsed = false;
+    } else if (_jumpBufferTimer > 0 &&
+        !_doubleJumpUsed &&
+        _airTime >= _doubleJumpMinDelay) {
+      // Doble salto disponible casi de inmediato: solo un margen mínimo para
+      // evitar que una sola pulsación dispare dos saltos seguidos.
+      _doubleJumpUsed = true;
+      _executeJump(_doubleJumpVelocity);
+    }
+
+    //*** 3. Velocidad horizontal suave
+    // Durante el dash conservamos la velocidad impulsada; después decae suave.
+    if (_dashTimer <= 0) {
+      final dir = _horizontalDirection();
+      final vx = body.linearVelocity.x;
+      double newVx = vx;
+
+      if (_groundSensor.onGround) {
+        // En el suelo Shift sí permite correr y se frena rápido al soltar.
+        final targetVx = dir * (_isRunning ? _runSpeed : _walkSpeed);
+        final rate = dir != 0 ? _groundAcceleration : _groundFriction;
+        newVx = _moveTowards(vx, targetVx, rate * dt);
+      } else if (dir != 0) {
+        // En el aire Shift no acelera: el objetivo máximo es _walkSpeed.
+        final targetVx = dir * _walkSpeed;
+        // Solo ajustamos si vamos más despacio o si queremos girar; si ya
+        // venimos más rápido en el mismo sentido conservamos el impulso,
+        // evitando el freno al saltar corriendo o justo tras un dash.
+        if (dir * vx < 0 || vx.abs() < targetVx) {
+          newVx = _moveTowards(vx, targetVx, _airAcceleration * dt);
+        }
+      } else {
+        // Sin tecla en el aire: rozamiento muy leve, se mantiene la inercia.
+        newVx = _moveTowards(vx, 0, _airDrag * dt);
+      }
+
+      body.linearVelocity = Vector2(newVx, body.linearVelocity.y);
+    }
+
+    //*** 4. Raycast en tiempo real: se recalcula cada frame para que el haz
+    // siga al jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo).
     if (!_groundSensor.onGround) {
       _updateJumpRaycast();
       _raycastPulseTimer += dt;
@@ -226,65 +304,50 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       _raycastPulseTimer = 0;
     }
 
-    // Aplicar velocidad horizontal y salto puntual
-    if (_playerMove.y != 0) {
-      body.linearVelocity = Vector2(_playerMove.x, _playerMove.y);
-      _playerMove.y = 0;
-    } else if (_playerMove.x != 0 || _dashTimer > 0) {
-      body.linearVelocity = Vector2(_playerMove.x, body.linearVelocity.y);
-    }
-
-    // Transición de estados verticales
-    if (body.linearVelocity.y > 0.1 && movementType == MovementType.jump) {
-      movementType = MovementType.fall;
-      playerComponent.setMode(movementType);
-    } else if (_groundSensor.onGround &&
-        body.linearVelocity.y.abs() < 0.15 &&
-        movementType == MovementType.fall) {
-      movementType = MovementType.idle;
-      playerComponent.setMode(movementType);
-    }
-
-    // // // // *** double jump
-    // // // if (movementType == MovementType.jump ||
-    // // //     movementType == MovementType.fall) {
-    // // //   // if the player is in the air
-    // // //   _elapseTimeToDoubleJump += dt;
-    // // // } else {
-    // // //   // reset the properties to double jump
-    // // //   _elapseTimeToDoubleJump = 0;
-    // // //   _doubleJump = false;
-    // // // }
-
-    // // // // *** linearVelocity
-    // // // if (_playerMove != Vector2.all(0)) {
-    // // //   if (body.linearVelocity.y.abs() > 0.1 && _playerMove.y == 0) {
-    // // //     body.linearVelocity = Vector2(_playerMove.x, body.linearVelocity.y);
-    // // //   } else {
-    // // //     body.linearVelocity = _playerMove;
-    // // //   }
-    // // // }
-
-    // // // // *** MovementType
-    // // // if (body.linearVelocity.y > 0.1 && movementType == MovementType.jump) {
-    // // //   movementType = MovementType.fall;
-    // // //   playerComponent.setMode(movementType);
-    // // // } else if (body.linearVelocity.y == 0 &&
-    // // //     movementType == MovementType.fall) {
-    // // //   // si el player esta en el aire, cayendo al entrar en contacto
-    // // //   // con el piso, tiene velocidad cero, se coloca en reposo
-    // // //   // si no queda con la animacion de saltando
-    // // //   // if the player is in the air, falling upon contact
-    // // //   // with the floor, it has zero speed, it is placed at rest
-    // // //   // if it doesn't stay with the jumping animation
-    // // //   movementType = MovementType.idle;
-
-    // // //   movementType = MovementType.idle;
-    // // //   playerComponent.setMode(movementType);
-    // // // }
-    // // // // print(movementType.toString());
+    //*** 5. Animación y dirección según el estado real del cuerpo
+    _updateAnimation(_horizontalDirection());
 
     super.update(dt);
+  }
+
+  /// Elige la animación y el facing a partir de la velocidad y el contacto real,
+  /// en vez de depender del orden en que lleguen los eventos de teclado.
+  void _updateAnimation(double inputDir) {
+    // El componente hijo puede cargar después del primer frame del cuerpo.
+    if (playerComponent.animation == null) return;
+
+    final vx = body.linearVelocity.x;
+    final vy = body.linearVelocity.y;
+    final speedX = vx.abs();
+
+    // Actualizamos hacia dónde mira también en el aire (con la tecla pulsada,
+    // o con la velocidad real si no hay tecla) para no aterrizar al revés.
+    final facingDir = inputDir != 0 ? inputDir : (speedX > 0.5 ? vx.sign : 0);
+    if (facingDir != 0) {
+      playerComponent.setFacing(facingDir > 0);
+    }
+
+    MovementType next;
+    if (!_groundSensor.onGround) {
+      next = vy < 0 ? MovementType.jump : MovementType.fall;
+    } else if (speedX > _walkSpeed * 1.25) {
+      next = facingDir >= 0 ? MovementType.runright : MovementType.runleft;
+    } else if (speedX > 0.4) {
+      next =
+          facingDir >= 0 ? MovementType.walkingright : MovementType.walkingleft;
+    } else {
+      next = MovementType.idle;
+    }
+
+    // Solo cambiamos la animación cuando el estado cambia: asignarla en cada
+    // frame reiniciaría el ticker y produciría parpadeos.
+    if (next != movementType) {
+      movementType = next;
+      playerComponent.setMode(movementType);
+    }
+
+    // Ajustamos la cadencia de los frames de caminar/correr según la velocidad.
+    playerComponent.syncAnimationSpeed(speedX, _walkSpeed, _runSpeed);
   }
 
   @override
@@ -292,6 +355,8 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     // Si el jugador sale del mundo, el haz también debe desaparecer.
     _jumpRaycast?.fadeOut();
     _jumpRaycast = null;
+    // Limpiamos el estado de teclado para no dejar teclas "pegadas" al reiniciar.
+    _keysPressed.clear();
     super.onRemove();
   }
 
@@ -470,6 +535,24 @@ class PlayerComponent extends Character {
         animation = jumpAnimation;
         break;
     }
+  }
+
+  /// Cambia el sentido del sprite solo cuando realmente cambia la dirección,
+  /// evitando voltear el componente en cada frame.
+  void setFacing(bool faceRight) {
+    if (faceRight == right) return;
+    flipHorizontally();
+    right = faceRight;
+  }
+
+  /// Flame 1.38 no expone `speed` en SpriteAnimation, pero sí el setter
+  /// `stepTime`: reducimos el tiempo por frame al aumentar la velocidad para que
+  /// correr se vea claramente más rápido que caminar.
+  void syncAnimationSpeed(double speedX, double walkSpeed, double runSpeed) {
+    if (animation != walkAnimation && animation != runAnimation) return;
+    final base = animation == runAnimation ? runSpeed : walkSpeed;
+    final factor = (speedX / base).clamp(0.35, 1.6);
+    animation!.stepTime = 0.08 / factor;
   }
 
   @override

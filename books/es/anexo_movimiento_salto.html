@@ -1,0 +1,1216 @@
+<h1>
+    Anexo: Movimiento y salto orgánicos
+</h1>
+<p>
+    Este capítulo recorre los cambios hechos en <code>lib/components/player.dart</code> para que el personaje se
+    mueva con suavidad y el salto responda como se espera en un juego de plataformas. El código se explica en el
+    mismo orden en que se ejecuta, variable por variable y función por función. No se modificaron
+    <code>GroundBody</code> ni el filtro de colisiones de <code>main.dart</code>.
+</p>
+
+<h2>
+    Primero, el diagnóstico
+</h2>
+<p>
+    Antes, cada tecla escribía directamente <code>_playerMove.x</code> dentro de <code>onKeyEvent</code>, y al
+    soltar todas las teclas se ejecutaba <code>body.linearVelocity = Vector2(0, body.linearVelocity.y)</code>.
+    Eso provocaba tres problemas visibles:
+</p>
+<ul>
+    <li>
+        Pasar de 0 a 15 m/s (o a 45 con Shift) y volver a 0 <strong>en un solo frame</strong>, sin aceleración ni
+        frenado, incluso en mitad de un salto.
+    </li>
+    <li>
+        Que el resultado dependiera del <strong>orden de llegada de los eventos</strong>: los bloques de derecha e
+        izquierda se evaluaban seguidos y, si pulsabas ambos, siempre ganaba la izquierda.
+    </li>
+    <li>
+        Un doble salto bloqueado durante <code>0.5 s</code> (<code>_timeToDoubleJump</code>), sin coyote time, sin
+        buffer de salto y con una altura fija de <code>-25</code> tanto al tocar Space un instante como al mantenerlo.
+    </li>
+</ul>
+
+<h2>
+    Comparación rápida: dónde estaba el bloqueo
+</h2>
+<p>
+    Como son muchos cambios a la vez, este apartado sirve de mapa para saber <strong>por dónde empezar a leer</strong>.
+    Abre <code>lib/components/player_old.dart</code> (la versión con los tirones) al lado de
+    <code>lib/components/player.dart</code> y salta directamente a estos cinco puntos, en este orden:
+</p>
+<ul>
+    <li>
+        <strong>1. Frenazo en seco al soltar teclas</strong>: <code>player_old.dart:85-99</code> →
+        <code>onKeyEvent</code> nuevo.
+    </li>
+    <li>
+        <strong>2. Velocidad instantánea y conflicto izquierda/derecha</strong>:
+        <code>player_old.dart:101-139</code> → <code>_horizontalDirection()</code>, <code>_moveTowards()</code> y
+        fase 3 de <code>update()</code>.
+    </li>
+    <li>
+        <strong>3. Doble salto bloqueado 0.5 s, sin coyote ni buffer</strong>:
+        <code>player_old.dart:34-37</code>, <code>141-162</code> y <code>205-213</code> → variables de salto,
+        <code>_executeJump()</code> y fases 1 y 2 de <code>update()</code>.
+    </li>
+    <li>
+        <strong>4. Dash sin cooldown y utilizable en el aire</strong>:
+        <code>player_old.dart:42-45</code> y <code>180-190</code> → <code>_tryDash()</code>.
+    </li>
+    <li>
+        <strong>5. Freno al saltar corriendo</strong>: se introdujo en la primera versión del rediseño al aplicar
+        la misma velocidad objetivo en suelo y en aire → fase 3 actual de <code>update()</code>.
+    </li>
+</ul>
+
+<h3>
+    1. El frenazo en seco (antes vs. ahora)
+</h3>
+<p>
+    <strong>Dónde estaba el bloqueo:</strong> en <code>player_old.dart:87-92</code>, dentro de
+    <code>onKeyEvent</code>. En cuanto el conjunto de teclas quedaba vacío —algo que también ocurre al soltar la
+    dirección durante un salto— se escribía <code>Vector2(0, vy)</code> directamente en la física: de 45 m/s a 0
+    en un frame. Además, el evento de teclado decidía la animación y llenaba la consola con <code>print</code>:
+</p>
+<p><em>Antes — <code>lib/components/player_old.dart</code>:</em></p>
+<pre><code class="language-plaintext">  @override
+  bool onKeyEvent(KeyEvent event, Set&lt;LogicalKeyboardKey&gt; keysPressed) {
+    if (keysPressed.isEmpty) {
+      // if (_inGround) movementType = MovementType.idle;
+      // _playerMove = Vector2.all(0);
+      // body.linearVelocity = Vector2.all(0);
+      _playerMove.x = 0;
+      body.linearVelocity = Vector2(0, body.linearVelocity.y);
+      print(_groundSensor.onGround);
+      if (_groundSensor.onGround) {
+        movementType = MovementType.idle;
+      }
+      playerComponent.setMode(movementType);
+      return super.onKeyEvent(event, keysPressed);
+    }</code></pre>
+<p>
+    <strong>Ahora:</strong> <code>onKeyEvent</code> ya no toca <code>body.linearVelocity</code>. Solo guarda qué
+    teclas están pulsadas y atiende las acciones puntuales; el frenado lo hace <code>update(dt)</code> con
+    <code>_groundFriction</code> en el suelo y <code>_airDrag</code> en el aire:
+</p>
+<p><em>Ahora — <code>lib/components/player.dart</code>:</em></p>
+<pre><code class="language-plaintext">  @override
+  bool onKeyEvent(KeyEvent event, Set&lt;LogicalKeyboardKey&gt; keysPressed) {
+    // Guardamos el estado completo del teclado; update(dt) lo consulta cada frame.
+    _keysPressed
+      ..clear()
+      ..addAll(keysPressed);
+
+    // Solo acciones puntuales: ignoramos el auto-repeat del sistema operativo.
+    // El movimiento horizontal ya NO se decide aquí, sino en update(dt).
+    // KeyDownEvent no incluye las repeticiones del SO: ésas llegan como
+    // KeyRepeatEvent, así que ignorarlas es tan simple como filtrar por tipo.
+    if (event is KeyDownEvent) {
+      if (_isJumpKey(event.logicalKey)) {
+        // Guardamos la intención de saltar; update(dt) la consume con
+        // coyote time / jump buffer / doble salto según corresponda.
+        _jumpBufferTimer = _jumpBufferTime;
+      } else if (event.logicalKey == LogicalKeyboardKey.keyC) {
+        _tryDash();
+      }
+    }
+
+    // Salto variable: al soltar la tecla durante el ascenso cortamos parte de
+    // la velocidad vertical para poder hacer saltos cortos y largos.
+    if (event is KeyUpEvent &amp;&amp; _isJumpKey(event.logicalKey)) {
+      final vy = body.linearVelocity.y;
+      if (vy &lt; _variableJumpCutVelocity) {
+        body.linearVelocity = Vector2(
+          body.linearVelocity.x,
+          vy * _variableJumpCutMultiplier,
+        );
+      }
+    }
+
+    return super.onKeyEvent(event, keysPressed);
+  }</code></pre>
+
+<h3>
+    2. Aceleración instantánea y conflicto de direcciones
+</h3>
+<p>
+    <strong>Dónde estaba el bloqueo:</strong> en <code>player_old.dart:101-139</code>. Los bloques RIGHT y LEFT se
+    evaluaban en orden y cada uno asignaba <code>_playerMove.x</code> a un valor fijo (15, 45 con
+    <code>shiftLeft</code>). Si pulsabas ambas direcciones, LEFT sobrescribía a RIGHT siempre; y al pulsar D se
+    pasaba de 0 a 15 o 45 sin transición.
+</p>
+<p><em>Antes — <code>lib/components/player_old.dart</code> (bloque RIGHT; LEFT era simétrico):</em></p>
+<pre><code class="language-plaintext">    // RIGHT
+    if (keysPressed.contains(LogicalKeyboardKey.arrowRight) ||
+        keysPressed.contains(LogicalKeyboardKey.keyD)) {
+      if (keysPressed.contains(LogicalKeyboardKey.shiftLeft)) {
+        // RUN
+        if (movementType != MovementType.jump &amp;&amp;
+            movementType != MovementType.fall) {
+          movementType = MovementType.runright;
+        }
+
+        _playerMove.x = _playerNormalVelocity * 3;
+      } else {
+        //WALK
+        if (movementType != MovementType.jump &amp;&amp;
+            movementType != MovementType.fall) {
+          movementType = MovementType.walkingright;
+        }
+        _playerMove.x = _playerNormalVelocity;
+      }
+    }</code></pre>
+<p>
+    <strong>Ahora:</strong> <code>_horizontalDirection()</code> devuelve un único valor (<code>+1</code>,
+    <code>-1</code> o <code>0</code> si no hay tecla o hay ambas) y <code>_moveTowards()</code> limita cuánto puede
+    cambiar la velocidad en cada frame. El objetivo y la tasa se eligen después en <code>update()</code>:
+</p>
+<p><em>Ahora — <code>lib/components/player.dart</code>:</em></p>
+<pre><code class="language-plaintext">  /// -1 si no hay tecla horizontal o si se pulsan izquierda y derecha a la vez
+  /// (así evitamos el conflicto de la vieja lógica donde siempre ganaba LEFT).
+  double _horizontalDirection() {
+    final left = _keysPressed.contains(LogicalKeyboardKey.arrowLeft) ||
+        _keysPressed.contains(LogicalKeyboardKey.keyA);
+    final right = _keysPressed.contains(LogicalKeyboardKey.arrowRight) ||
+        _keysPressed.contains(LogicalKeyboardKey.keyD);
+    if (left == right) return 0;
+    return right ? 1 : -1;
+  }</code></pre>
+<pre><code class="language-plaintext">  /// Mueve [current] hacia [target] sin pasarse, limitando el paso a [maxDelta].
+  /// Es la base de la aceleración y el frenado suaves.
+  static double _moveTowards(double current, double target, double maxDelta) {
+    final delta = target - current;
+    if (delta.abs() &lt;= maxDelta) return target;
+    return current + delta.sign * maxDelta;
+  }</code></pre>
+
+<h3>
+    3. El doble salto con espera obligatoria
+</h3>
+<p>
+    <strong>Dónde estaba el bloqueo:</strong> en <code>player_old.dart:35</code> y <code>154</code>. El doble
+    salto exigía acumular <code>0.5 s</code> en el aire antes de funcionar, no había coyote time para saltar al
+    salir de un borde, y pulsar Space justo antes de aterrizar no guardaba la intención.
+</p>
+<p><em>Antes — <code>lib/components/player_old.dart</code>:</em></p>
+<pre><code class="language-plaintext">  //*** double jump
+  final double _timeToDoubleJump = .5;
+  double _elapseTimeToDoubleJump = 0;
+  bool _doubleJump = false;</code></pre>
+<pre><code class="language-plaintext">    // JUMP / DOUBLE JUMP
+    if ((keysPressed.contains(LogicalKeyboardKey.space) ||
+            keysPressed.contains(LogicalKeyboardKey.arrowUp)) &amp;&amp;
+        event is KeyDownEvent) {
+      print(_groundSensor.onGround.toString());
+      if (_groundSensor.onGround) {
+        // salto simple
+        movementType = MovementType.jump;
+        _playerMove.y = _playerNormalJump;
+        _doubleJump = false;
+        _elapseTimeToDoubleJump = 0;
+        // crea/actualiza el raycast visual hacia abajo al instante
+        _updateJumpRaycast();
+      } else if (_elapseTimeToDoubleJump &gt;= _timeToDoubleJump &amp;&amp; !_doubleJump) {
+        // doble salto
+        _doubleJump = true;
+        movementType = MovementType.jump;
+        _playerMove.y = _playerNormalJump;
+        // también se activa en el doble salto
+        _updateJumpRaycast();
+      }
+    }</code></pre>
+<pre><code class="language-plaintext">    // Double jump timer
+    if (!_groundSensor.onGround &amp;&amp;
+        (movementType == MovementType.jump ||
+            movementType == MovementType.fall)) {
+      _elapseTimeToDoubleJump += dt;
+    } else if (_groundSensor.onGround) {
+      _elapseTimeToDoubleJump = 0;
+      _doubleJump = false;
+    }</code></pre>
+<p>
+    <strong>Ahora:</strong> el salto se guarda en <code>_jumpBufferTimer</code> y <code>update()</code> lo consume
+    en cuanto hay suelo, coyote time o margen para el doble salto (<code>0.08 s</code> en vez de
+    <code>0.5 s</code>). Los tres tipos de salto pasan por <code>_executeJump()</code>:
+</p>
+<p><em>Ahora — <code>lib/components/player.dart</code>:</em></p>
+<pre><code class="language-plaintext">  //*** salto, coyote time, jump buffer y salto variable
+  final double _playerNormalJump = -25.0;
+  final double _doubleJumpVelocity = -22.0;
+  // Coyote time: margen tras dejar el borde en el que todavía se puede saltar.
+  final double _coyoteTime = 0.5;
+  // Jump buffer: si pulsas salto justo antes de aterrizar, se ejecuta al tocar suelo.
+  final double _jumpBufferTime = 0.12;
+  // Margen mínimo anti-doble-disparo para el doble salto (sin esperar 0.5 s).
+  static const double _doubleJumpMinDelay = 0.08;
+  // Salto variable: solo se recorta el salto si todavía subimos más rápido que
+  // 8 m/s (en este juego +Y es hacia abajo, por eso el valor es negativo).
+  final double _variableJumpCutVelocity = -8.0;
+  // Al soltar la tecla en ascenso, la velocidad vertical queda en este
+  // porcentaje (45 %): pulsación corta = salto bajo, mantenida = salto alto.
+  final double _variableJumpCutMultiplier = 0.45;
+  // Cuenta atrás del coyote time: se recarga al tocar suelo y baja con dt en
+  // el aire; mientras sea &gt; 0 sigue permitido el salto normal tras un borde.
+  double _coyoteTimer = 0;
+  // Guarda la intención de saltar durante _jumpBufferTime; si aterrizamos
+  // antes de que llegue a 0, el salto se ejecuta automáticamente.
+  double _jumpBufferTimer = 0;
+  // Tiempo total acumulado en el aire; junto a _doubleJumpMinDelay evita que
+  // una sola pulsación cuente como salto normal y doble salto a la vez.
+  double _airTime = 0;
+  // Indica si ya se gastó el doble salto; se reinicia al volver al suelo.
+  bool _doubleJumpUsed = false;</code></pre>
+<pre><code class="language-plaintext">    //*** 2. Consumo del jump buffer
+    if (_jumpBufferTimer &gt; 0 &amp;&amp; (_groundSensor.onGround || _coyoteTimer &gt; 0)) {
+      // Salto normal o desde el coyote time (justo tras dejar un borde).
+      _executeJump(_playerNormalJump);
+      _doubleJumpUsed = false;
+    } else if (_jumpBufferTimer &gt; 0 &amp;&amp;
+        !_doubleJumpUsed &amp;&amp;
+        _airTime &gt;= _doubleJumpMinDelay) {
+      // Doble salto disponible casi de inmediato: solo un margen mínimo para
+      // evitar que una sola pulsación dispare dos saltos seguidos.
+      _doubleJumpUsed = true;
+      _executeJump(_doubleJumpVelocity);
+    }</code></pre>
+<pre><code class="language-plaintext">  /// Ejecuta un salto (normal, de coyote o doble) y activa el raycast visual.
+  void _executeJump(double velocityY) {
+    body.linearVelocity = Vector2(body.linearVelocity.x, velocityY);
+    _jumpBufferTimer = 0;
+    _coyoteTimer = 0;
+    // Limpiamos el contador de contactos para que un contacto residual del
+    // suelo no cancele el despegue en el mismo frame.
+    _groundSensor.reset();
+    movementType = MovementType.jump;
+    playerComponent.setMode(movementType);
+    _updateJumpRaycast();
+  }</code></pre>
+
+<h3>
+    4. Dash sin cooldown y desde el aire
+</h3>
+<p>
+    <strong>Dónde estaba el bloqueo:</strong> en <code>player_old.dart:43</code> y <code>182-190</code>. La
+    velocidad del dash partía de <code>_playerMove.x</code> (hasta 45 m/s al correr) y la multiplicaba por
+    <code>2.5</code>, llegando a 112.5 m/s. No había cooldown ni comprobación de suelo: podías pulsar C
+    repetidamente y también flotando.
+</p>
+<p><em>Antes — <code>lib/components/player_old.dart</code>:</em></p>
+<pre><code class="language-plaintext">  //*** dash / impulse (acotado para no disparar la velocidad)
+  final double _dashMultiplier = 2.5;
+  final double _dashDuration = 0.15;
+  double _dashTimer = 0;</code></pre>
+<pre><code class="language-plaintext">    // IMPULSE
+    // DASH (KeyC)
+    if (keysPressed.contains(LogicalKeyboardKey.keyC) &amp;&amp;
+        event is KeyDownEvent &amp;&amp;
+        _dashTimer &lt;= 0) {
+      final dir = _playerMove.x != 0
+          ? _playerMove.x.sign
+          : (playerComponent.right ? 1.0 : -1.0);
+      _playerMove.x = dir * _playerNormalVelocity * _dashMultiplier;
+      _dashTimer = _dashDuration;
+    }</code></pre>
+<p>
+    <strong>Ahora:</strong> velocidad fija y acotada (<code>60</code>), <code>0.5 s</code> de recarga y la
+    condición <code>_groundSensor.onGround</code> que impide activarlo en el aire:
+</p>
+<p><em>Ahora — <code>lib/components/player.dart</code>:</em></p>
+<pre><code class="language-plaintext">  /// Inicia el dash solo desde el suelo y si no está activo ni en recarga.
+  /// En el aire no tiene sentido ganar velocidad de golpe: se preserva la
+  /// inercia del salto o del propio dash iniciado antes de despegar.
+  void _tryDash() {
+    if (!_groundSensor.onGround || _dashTimer &gt; 0 || _dashCooldownTimer &gt; 0) {
+      return;
+    }
+    final dir = _horizontalDirection();
+    // Si no hay dirección pulsada, avanza hacia donde mira el personaje.
+    _dashDirection = dir != 0 ? dir : (playerComponent.right ? 1.0 : -1.0);
+    _dashTimer = _dashDuration;
+    _dashCooldownTimer = _dashCooldown;
+    // El impulso se aplica de golpe, pero al terminar el dash la velocidad
+    // vuelve al objetivo suavemente en vez de cortarse en seco.
+    body.linearVelocity = Vector2(
+      _dashDirection * _dashSpeed,
+      body.linearVelocity.y,
+    );
+  }</code></pre>
+
+<h3>
+    5. El freno al saltar corriendo
+</h3>
+<p>
+    A diferencia de los cuatro puntos anteriores, este freno no venía de <code>player_old.dart</code>, sino de la
+    <strong>primera versión del rediseño</strong>: al unificar el movimiento en <code>update(dt)</code>, la fase 3
+    acercaba la velocidad hacia <code>_runSpeed</code> o <code>_walkSpeed</code> tanto en suelo como en aire. Si
+    saltabas a 45 m/s y soltabas Shift (o no pulsabas dirección), el objetivo bajaba a 15 m/s y el personaje
+    frenaba a 55 m/s² en pleno vuelo.
+</p>
+<p><em>Antes — primera versión del rediseño:</em></p>
+<pre><code class="language-plaintext">      final dir = _horizontalDirection();
+      final targetVx = dir * (_isRunning ? _runSpeed : _walkSpeed);
+      final rate = dir != 0
+          ? (_groundSensor.onGround ? _groundAcceleration : _airAcceleration)
+          : (_groundSensor.onGround ? _groundFriction : _airDrag);
+      final newVx = _moveTowards(body.linearVelocity.x, targetVx, rate * dt);</code></pre>
+<p>
+    <strong>Ahora:</strong> en el suelo Shift sigue mandando, pero en el aire no acelera y jamás se reduce una
+    velocidad mayor que <code>_walkSpeed</code> que ya lleve el mismo sentido. Así se conserva la inercia de la
+    carrera y del dash:
+</p>
+<p><em>Ahora — <code>lib/components/player.dart</code>:</em></p>
+<pre><code class="language-plaintext">    //*** 3. Velocidad horizontal suave
+    // Durante el dash conservamos la velocidad impulsada; después decae suave.
+    if (_dashTimer &lt;= 0) {
+      final dir = _horizontalDirection();
+      final vx = body.linearVelocity.x;
+      double newVx = vx;
+
+      if (_groundSensor.onGround) {
+        // En el suelo Shift sí permite correr y se frena rápido al soltar.
+        final targetVx = dir * (_isRunning ? _runSpeed : _walkSpeed);
+        final rate = dir != 0 ? _groundAcceleration : _groundFriction;
+        newVx = _moveTowards(vx, targetVx, rate * dt);
+      } else if (dir != 0) {
+        // En el aire Shift no acelera: el objetivo máximo es _walkSpeed.
+        final targetVx = dir * _walkSpeed;
+        // Solo ajustamos si vamos más despacio o si queremos girar; si ya
+        // venimos más rápido en el mismo sentido conservamos el impulso,
+        // evitando el freno al saltar corriendo o justo tras un dash.
+        if (dir * vx &lt; 0 || vx.abs() &lt; targetVx) {
+          newVx = _moveTowards(vx, targetVx, _airAcceleration * dt);
+        }
+      } else {
+        // Sin tecla en el aire: rozamiento muy leve, se mantiene la inercia.
+        newVx = _moveTowards(vx, 0, _airDrag * dt);
+      }
+
+      body.linearVelocity = Vector2(newVx, body.linearVelocity.y);
+    }</code></pre>
+
+<h3>
+    Lo que se mantuvo igual
+</h3>
+<p>
+    El raycast en tiempo real (<code>_updateJumpRaycast()</code> y <code>JumpRaycastEffect</code>), la creación
+    del cuerpo (<code>createBody()</code>) y los callbacks de contacto (<code>beginContact</code> y
+    <code>endContact</code>) no cambiaron; siguen en la misma posición relativa de ambos archivos, y el último
+    bloque de <code>update()</code> que aplicaba <code>_playerMove</code> en
+    <code>player_old.dart:231-237</code> simplemente desapareció porque ahora la velocidad se escribe en la fase 3:
+</p>
+<pre><code class="language-plaintext">    // Aplicar velocidad horizontal y salto puntual
+    if (_playerMove.y != 0) {
+      body.linearVelocity = Vector2(_playerMove.x, _playerMove.y);
+      _playerMove.y = 0;
+    } else if (_playerMove.x != 0 || _dashTimer &gt; 0) {
+      body.linearVelocity = Vector2(_playerMove.x, body.linearVelocity.y);
+    }</code></pre>
+
+<h2>
+    El cambio de fondo: decidir el movimiento en <code>update(dt)</code>
+</h2>
+<p>
+    La regla nueva es sencilla: <code>onKeyEvent</code> solo anota qué teclas están pulsadas y atiende acciones
+    puntuales (empezar un salto, activar el dash). Todo lo que varía con el tiempo —acelerar, frenar, consumir el
+    salto, elegir la animación— vive en <code>update(dt)</code>, que se ejecuta una vez por frame con el estado real
+    del teclado y del cuerpo físico. Así el comportamiento deja de depender del orden de los eventos.
+</p>
+
+<h3>
+    Variables para el movimiento horizontal
+</h3>
+<p>
+    Lo primero es guardar el estado del teclado y definir las velocidades y tasas de cambio:
+</p>
+<pre><code class="language-plaintext">  //*** movimiento suave: el teclado se lee por frame en update(dt), no por evento
+  // Guardamos las teclas pulsadas para que update(dt) sea la única fuente de verdad.
+  final Set&lt;LogicalKeyboardKey&gt; _keysPressed = {};
+  final double _walkSpeed = 15.0;
+  final double _runSpeed = 45.0;
+  // Tasas de cambio de velocidad (m/s²): definen qué tan rápido arranca y frena.
+  final double _groundAcceleration = 90.0;
+  final double _groundFriction = 120.0;
+  // En el aire solo se permite girar o acelerar hasta _walkSpeed; el arrastre
+  // es muy bajo para no frenar la inercia de un salto corriendo o tras un dash.
+  final double _airAcceleration = 55.0;
+  final double _airDrag = 10.0;</code></pre>
+<ul>
+    <li>
+        <code>_keysPressed</code>: copia del conjunto de teclas que Flame entrega en cada evento. Es la fuente que
+        consulta <code>update(dt)</code> para saber qué se está pulsando <em>ahora</em>, no qué se pulsó hace un rato.
+        Se vacía en <code>onRemove()</code> para no dejar teclas «pegadas» al reiniciar.
+    </li>
+    <li>
+        <code>_walkSpeed</code> y <code>_runSpeed</code>: velocidades objetivo <strong>en el suelo</strong> en m/s
+        (15 caminando, 45 con Shift). No se asignan de golpe a la física; indican hacia dónde debe tender la
+        velocidad real. En el aire <code>_runSpeed</code> no se usa: Shift no acelera mientras saltas.
+    </li>
+    <li>
+        <code>_groundAcceleration</code> y <code>_groundFriction</code>: qué tanto cambia la velocidad por segundo
+        en el suelo al arrancar (90) y al soltar la tecla (120). Frenar un poco más rápido que arrancar da una
+        parada firme sin sensación de resbalón.
+    </li>
+    <li>
+        <code>_airAcceleration</code> y <code>_airDrag</code>: en el aire se acelera menos (55) y el rozamiento es
+        mínimo (10). No se usa para frenar una carrera: solo permite girar o acelerar si vas despacio, y conserva
+        la velocidad que ya traías al saltar corriendo o tras un dash.
+    </li>
+</ul>
+
+<h3>
+    ¿Qué es el coyote time?
+</h3>
+<p>
+    El <em>coyote time</em> (literalmente «tiempo de coyote») es una pequeña tolerancia que permite saltar
+    <strong>justo después de haber salido del borde de una plataforma</strong>, durante una décima de segundo, como si
+    el personaje todavía estuviera apoyado. El nombre viene de los dibujos animados del Coyote y el Correcaminos: el
+    Coyote se queda flotando en el aire un instante antes de darse cuenta de que ya no hay suelo bajo sus pies.
+</p>
+<p>
+    Sin esta ayuda, en cuanto el sensor de contacto deja de tocar el suelo el salto se niega, aunque el jugador
+    haya pulsado Space apenas un frame tarde al correr hacia un hueco. Esa negativa se siente como un error del
+    juego, no como una decisión del personaje. Con <code>_coyoteTime = 0.5</code>, al tocar suelo se recarga el
+    temporizador <code>_coyoteTimer</code> y, si corres fuera de un borde, dispones de <code>0.5 s</code> para
+    pulsar salto con normalidad. Pasado ese margen, el salto normal ya no está disponible y solo queda el doble
+    salto.
+</p>
+<p>
+    Con <code>0.1 s</code> la ventana era tan corta que apenas se notaba al jugar: equivale a unos 6 frames a
+    60 FPS y el dedo casi nunca llega a tiempo. Por eso se amplió a <code>0.5 s</code> (unos 30 frames), lo
+    suficiente para que el efecto se perciba con claridad. Si más adelante resulta demasiado generoso, basta con
+    bajar esta constante (por ejemplo a <code>0.2</code> o <code>0.3</code>) sin tocar el resto de la lógica.
+</p>
+<p>
+    Es la contrapartida del <em>jump buffer</em>: el coyote time perdona pulsar <strong>un poco tarde</strong> al
+    salir del suelo, y el jump buffer perdona pulsar <strong>un poco pronto</strong> antes de aterrizar. Las dos
+    ventanas viven en las variables que siguen:
+</p>
+
+<h3>
+    Variables para el salto
+</h3>
+<p>
+    El salto necesita recordar intenciones y tiempos cortos; estas son las constantes y el estado que lo controlan:
+</p>
+<pre><code class="language-plaintext">  //*** salto, coyote time, jump buffer y salto variable
+  final double _playerNormalJump = -25.0;
+  final double _doubleJumpVelocity = -22.0;
+  // Coyote time: margen tras dejar el borde en el que todavía se puede saltar.
+  final double _coyoteTime = 0.5;
+  // Jump buffer: si pulsas salto justo antes de aterrizar, se ejecuta al tocar suelo.
+  final double _jumpBufferTime = 0.12;
+  // Margen mínimo anti-doble-disparo para el doble salto (sin esperar 0.5 s).
+  static const double _doubleJumpMinDelay = 0.08;
+  // Salto variable: solo se recorta el salto si todavía subimos más rápido que
+  // 8 m/s (en este juego +Y es hacia abajo, por eso el valor es negativo).
+  final double _variableJumpCutVelocity = -8.0;
+  // Al soltar la tecla en ascenso, la velocidad vertical queda en este
+  // porcentaje (45 %): pulsación corta = salto bajo, mantenida = salto alto.
+  final double _variableJumpCutMultiplier = 0.45;
+  // Cuenta atrás del coyote time: se recarga al tocar suelo y baja con dt en
+  // el aire; mientras sea &gt; 0 sigue permitido el salto normal tras un borde.
+  double _coyoteTimer = 0;
+  // Guarda la intención de saltar durante _jumpBufferTime; si aterrizamos
+  // antes de que llegue a 0, el salto se ejecuta automáticamente.
+  double _jumpBufferTimer = 0;
+  // Tiempo total acumulado en el aire; junto a _doubleJumpMinDelay evita que
+  // una sola pulsación cuente como salto normal y doble salto a la vez.
+  double _airTime = 0;
+  // Indica si ya se gastó el doble salto; se reinicia al volver al suelo.
+  bool _doubleJumpUsed = false;
+
+  //*** dash con cooldown (velocidad acotada para no disparar la física)
+  // Velocidad horizontal punta del impulso (m/s), muy por encima de correr
+  // pero acotada frente a la versión antigua (podía superar los 100 m/s).
+  final double _dashSpeed = 60.0;
+  // Duración del empujón; mientras _dashTimer &gt; 0 no se aplica frenado ni
+  // aceleración horizontal para no estorbar el dash.
+  final double _dashDuration = 0.15;
+  // Tiempo de recarga antes de poder volver a pulsar C.
+  final double _dashCooldown = 0.5;
+  // Cuenta atrás de la duración del dash en curso (0 = no hay dash activo).
+  double _dashTimer = 0;
+  // Cuenta atrás del cooldown tras el dash (0 = ya se puede usar de nuevo).
+  double _dashCooldownTimer = 0;
+  // Sentido del impulso (+1 derecha, -1 izquierda) fijado al iniciar el dash;
+  // no cambia aunque sueltes la tecla de dirección a mitad del movimiento.
+  double _dashDirection = 1;</code></pre>
+<ul>
+    <li>
+        <code>_playerNormalJump = -25</code>: velocidad vertical inicial del salto normal. Se conserva el valor
+        original; en este juego <code>+Y</code> apunta hacia abajo, por eso es negativa.
+    </li>
+    <li>
+        <code>_doubleJumpVelocity = -22</code>: impulso del segundo salto, ligeramente menor que el primero.
+    </li>
+    <li>
+        <code>_coyoteTime</code> y <code>_coyoteTimer</code>: el «tiempo de gracia» tras dejar el borde de una
+        plataforma. Al tocar suelo el temporizador se recarga a <code>0.5 s</code> y en el aire va bajando; mientras
+        siga activo, todavía puedes saltar como si estuvieras en el suelo.
+    </li>
+    <li>
+        <code>_jumpBufferTime</code> y <code>_jumpBufferTimer</code>: al presionar salto se guarda la intención
+        durante <code>0.12 s</code>. Si aterrizas dentro de esa ventana, el salto se dispara solo al tocar el suelo.
+    </li>
+    <li>
+        <code>_doubleJumpMinDelay</code> y <code>_airTime</code>: reemplazan la espera fija de <code>0.5 s</code>.
+        <code>_airTime</code> acumula el tiempo en el aire y <code>_doubleJumpMinDelay = 0.08 s</code> solo sirve
+        como margen mínimo para que una sola pulsación no cuente como dos saltos.
+    </li>
+    <li>
+        <code>_variableJumpCutVelocity</code> y <code>_variableJumpCutMultiplier</code>: permiten el salto
+        variable. Si sueltas la tecla mientras el personaje todavía sube más rápido que <code>8 m/s</code>, se
+        recorta la velocidad vertical al <code>45 %</code>: pulsación breve = salto bajo, pulsación mantenida =
+        salto alto.
+    </li>
+    <li>
+        <code>_doubleJumpUsed</code>: bandera que impide usar el doble salto más de una vez; se pone a
+        <code>false</code> en cuanto el personaje vuelve a tocar suelo.
+    </li>
+</ul>
+
+<h3>
+    ¿Qué es un dash?
+</h3>
+<p>
+    Un <em>dash</em> (palabra inglesa que se usa en los videojuegos para hablar de una «arremetida» o un
+    «impulso seco») es una aceleración breve y mucho más rápida que la velocidad normal del personaje. Se activa
+    con la tecla <code>C</code> y sirve para cruzar un hueco de un salto, ganar distancia de golpe o esquivar un
+    peligro sin tener que mantener Shift durante mucho rato.
+</p>
+<p>
+    No es un salto ni un teletransporte: sigue siendo física normal. El personaje conserva su velocidad vertical
+    (la gravedad y la caída no cambian) y solo recibe un empujón horizontal durante un instante. Por eso se siente
+    como un latigazo lateral y conviene que tenga una <strong>duración muy corta</strong> y una
+    <strong>recarga</strong>: si se pudiera repetir sin límite, dejaría de ser un recurso especial y rompería el
+    ritmo del nivel.
+</p>
+<p>
+    En este juego el dash se inicia <strong>apoyado en el suelo</strong>: si lo pudieras activar flotando en el
+    aire, cualquier salto se convertiría en un impulso extra sin riesgo. Lo habitual es dash + salto (o salto tras
+    un dash), no dash en plena caída. En la versión anterior, además, pulsar <code>C</code> multiplicaba la
+    velocidad hasta superar los 100 m/s y podía volver a usarse en cuanto terminaban los <code>0.15 s</code> del
+    impulso. Las variables de abajo acotan esa velocidad, le dan un tiempo de espera y guardan la dirección del
+    empujón:
+</p>
+
+<h3>
+    Variables para el dash
+</h3>
+<pre><code class="language-plaintext">  //*** dash con cooldown (velocidad acotada para no disparar la física)
+  // Velocidad horizontal punta del impulso (m/s), muy por encima de correr
+  // pero acotada frente a la versión antigua (podía superar los 100 m/s).
+  final double _dashSpeed = 60.0;
+  // Duración del empujón; mientras _dashTimer &gt; 0 no se aplica frenado ni
+  // aceleración horizontal para no estorbar el dash.
+  final double _dashDuration = 0.15;
+  // Tiempo de recarga antes de poder volver a pulsar C.
+  final double _dashCooldown = 0.5;
+  // Cuenta atrás de la duración del dash en curso (0 = no hay dash activo).
+  double _dashTimer = 0;
+  // Cuenta atrás del cooldown tras el dash (0 = ya se puede usar de nuevo).
+  double _dashCooldownTimer = 0;
+  // Sentido del impulso (+1 derecha, -1 izquierda) fijado al iniciar el dash;
+  // no cambia aunque sueltes la tecla de dirección a mitad del movimiento.
+  double _dashDirection = 1;</code></pre>
+<ul>
+    <li>
+        <code>_dashSpeed = 60</code>: velocidad punta del impulso, acotada frente a la implementación anterior
+        (podía pasar de 100 m/s y descontrolar las colisiones).
+    </li>
+    <li>
+        <code>_dashDuration</code> y <code>_dashTimer</code>: duración del impulso (<code>0.15 s</code>). Mientras
+        <code>_dashTimer &gt; 0</code>, <code>update(dt)</code> no aplica aceleración ni frenado horizontal, para
+        no estorbar el dash.
+    </li>
+    <li>
+        <code>_dashCooldown</code> y <code>_dashCooldownTimer</code>: <code>0.5 s</code> de recarga. Antes el dash
+        podía repetirse sin límite cada vez que terminaba; ahora es un recurso con ritmo.
+    </li>
+    <li>
+        <code>_dashDirection</code>: guarda el signo del impulso al iniciarlo, de modo que no cambie si sueltas la
+        tecla de dirección a mitad del dash.
+    </li>
+</ul>
+
+<h2>
+    Funciones auxiliares
+</h2>
+<p>
+    Antes de llegar al manejo de teclas conviene leer cuatro ayudas pequeñas que separan las decisiones y mantienen
+    el código claro:
+</p>
+
+<h3>
+    <code>_isJumpKey()</code>
+</h3>
+<p>
+    Centraliza las teclas que significan «saltar» (Space, flecha arriba y ahora también W), para que el evento de
+    pulsar y el de soltar usen exactamente la misma lista:
+</p>
+<pre><code class="language-plaintext">  /// Teclas de salto: Space, flecha arriba o W.
+  static bool _isJumpKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.keyW;
+  }</code></pre>
+
+<h3>
+    <code>_horizontalDirection()</code>
+</h3>
+<p>
+    Traduce las teclas de movimiento a un solo número: <code>+1</code> derecha, <code>-1</code> izquierda y
+    <code>0</code> si no hay tecla <strong>o si están pulsadas ambas</strong>. Ese último caso resuelve el viejo
+    conflicto en que la izquierda siempre ganaba:
+</p>
+<pre><code class="language-plaintext">  /// -1 si no hay tecla horizontal o si se pulsan izquierda y derecha a la vez
+  /// (así evitamos el conflicto de la vieja lógica donde siempre ganaba LEFT).
+  double _horizontalDirection() {
+    final left = _keysPressed.contains(LogicalKeyboardKey.arrowLeft) ||
+        _keysPressed.contains(LogicalKeyboardKey.keyA);
+    final right = _keysPressed.contains(LogicalKeyboardKey.arrowRight) ||
+        _keysPressed.contains(LogicalKeyboardKey.keyD);
+    if (left == right) return 0;
+    return right ? 1 : -1;
+  }</code></pre>
+
+<h3>
+    <code>_isRunning</code>
+</h3>
+<p>
+    Antes solo se comprobaba <code>shiftLeft</code>; ahora acepta cualquier Shift, izquierdo o derecho:
+</p>
+<pre><code class="language-plaintext">  /// Correr con Shift izquierdo o derecho.
+  bool get _isRunning =&gt; _keysPressed.contains(LogicalKeyboardKey.shiftLeft) ||
+      _keysPressed.contains(LogicalKeyboardKey.shiftRight);</code></pre>
+
+<h3>
+    <code>_moveTowards()</code>
+</h3>
+<p>
+    Es la pieza de la aceleración suave. Mueve un valor actual hacia un objetivo sin pasarse, con un paso máximo
+    <code>maxDelta</code>. Como ese paso se calcula como <code>tasa * dt</code>, el cambio de velocidad es el mismo
+    tanto a 30 como a 60 FPS:
+</p>
+<pre><code class="language-plaintext">  /// Mueve [current] hacia [target] sin pasarse, limitando el paso a [maxDelta].
+  /// Es la base de la aceleración y el frenado suaves.
+  static double _moveTowards(double current, double target, double maxDelta) {
+    final delta = target - current;
+    if (delta.abs() &lt;= maxDelta) return target;
+    return current + delta.sign * maxDelta;
+  }</code></pre>
+
+<h2>
+    <code>onKeyEvent()</code>: solo acciones puntuales
+</h2>
+<p>
+    Primero sincroniza <code>_keysPressed</code> con el estado que entrega Flame. Después atiende dos cosas:
+</p>
+<ul>
+    <li>
+        <strong>Pulsar una tecla</strong> (<code>KeyDownEvent</code>): guarda la intención de salto en
+        <code>_jumpBufferTimer</code> o llama a <code>_tryDash()</code> con C. En Flutter las repeticiones
+        automáticas de una tecla mantenida llegan como <code>KeyRepeatEvent</code>, no como
+        <code>KeyDownEvent</code>; filtrar por el tipo ya evita que mantener Space dispare saltos sin parar.
+    </li>
+    <li>
+        <strong>Soltar la tecla de salto</strong> (<code>KeyUpEvent</code>): si el personaje aún sube rápido
+        (<code>vy &lt; -8</code>), recorta <code>vy</code> para hacer el salto corto. Si ya empezó a caer, no hace
+        nada y el salto completo se mantiene.
+    </li>
+</ul>
+<p>
+    Fíjate que aquí ya no se toca <code>_playerMove</code> ni se decide la dirección: eso pasó a <code>update()</code>:
+</p>
+<pre><code class="language-plaintext">  @override
+  bool onKeyEvent(KeyEvent event, Set&lt;LogicalKeyboardKey&gt; keysPressed) {
+    // Guardamos el estado completo del teclado; update(dt) lo consulta cada frame.
+    _keysPressed
+      ..clear()
+      ..addAll(keysPressed);
+
+    // Solo acciones puntuales: ignoramos el auto-repeat del sistema operativo.
+    // El movimiento horizontal ya NO se decide aquí, sino en update(dt).
+    // KeyDownEvent no incluye las repeticiones del SO: ésas llegan como
+    // KeyRepeatEvent, así que ignorarlas es tan simple como filtrar por tipo.
+    if (event is KeyDownEvent) {
+      if (_isJumpKey(event.logicalKey)) {
+        // Guardamos la intención de saltar; update(dt) la consume con
+        // coyote time / jump buffer / doble salto según corresponda.
+        _jumpBufferTimer = _jumpBufferTime;
+      } else if (event.logicalKey == LogicalKeyboardKey.keyC) {
+        _tryDash();
+      }
+    }
+
+    // Salto variable: al soltar la tecla durante el ascenso cortamos parte de
+    // la velocidad vertical para poder hacer saltos cortos y largos.
+    if (event is KeyUpEvent &amp;&amp; _isJumpKey(event.logicalKey)) {
+      final vy = body.linearVelocity.y;
+      if (vy &lt; _variableJumpCutVelocity) {
+        body.linearVelocity = Vector2(
+          body.linearVelocity.x,
+          vy * _variableJumpCutMultiplier,
+        );
+      }
+    }
+
+    return super.onKeyEvent(event, keysPressed);
+  }</code></pre>
+
+<h2>
+    <code>_tryDash()</code>: impulso con recarga
+</h2>
+<p>
+    <strong>Solo funciona apoyado en el suelo</strong>: pulsar C en el aire no debe regalar velocidad, así que lo
+    primero que comprueba es <code>_groundSensor.onGround</code>. También exige que no haya un dash activo ni en
+    cooldown. Si no hay dirección pulsada, usa hacia dónde mira el sprite. Aplica la velocidad de golpe y activa
+    ambos temporizadores; cuando <code>_dashTimer</code> llegue a cero, <code>update()</code> no corta la velocidad
+    de golpe: la deja decaer suave o, si ya saltaste, conserva el impulso:
+</p>
+<pre><code class="language-plaintext">  /// Inicia el dash solo desde el suelo y si no está activo ni en recarga.
+  /// En el aire no tiene sentido ganar velocidad de golpe: se preserva la
+  /// inercia del salto o del propio dash iniciado antes de despegar.
+  void _tryDash() {
+    if (!_groundSensor.onGround || _dashTimer &gt; 0 || _dashCooldownTimer &gt; 0) {
+      return;
+    }
+    final dir = _horizontalDirection();
+    // Si no hay dirección pulsada, avanza hacia donde mira el personaje.
+    _dashDirection = dir != 0 ? dir : (playerComponent.right ? 1.0 : -1.0);
+    _dashTimer = _dashDuration;
+    _dashCooldownTimer = _dashCooldown;
+    // El impulso se aplica de golpe, pero al terminar el dash la velocidad
+    // vuelve al objetivo suavemente en vez de cortarse en seco.
+    body.linearVelocity = Vector2(
+      _dashDirection * _dashSpeed,
+      body.linearVelocity.y,
+    );
+  }</code></pre>
+
+<h2>
+    <code>_executeJump()</code>: un único punto de salida
+</h2>
+<p>
+    El salto normal, el de coyote time y el doble salto confluyen aquí. Además de fijar la velocidad vertical y
+    limpiar los temporizadores de salto, resetea <code>_groundSensor</code> para que un contacto residual del suelo
+    no cancele el despegue en el mismo frame, y llama a <code>_updateJumpRaycast()</code> para que el rayo en
+    tiempo real aparezca al instante:
+</p>
+<pre><code class="language-plaintext">  /// Ejecuta un salto (normal, de coyote o doble) y activa el raycast visual.
+  void _executeJump(double velocityY) {
+    body.linearVelocity = Vector2(body.linearVelocity.x, velocityY);
+    _jumpBufferTimer = 0;
+    _coyoteTimer = 0;
+    // Limpiamos el contador de contactos para que un contacto residual del
+    // suelo no cancele el despegue en el mismo frame.
+    _groundSensor.reset();
+    movementType = MovementType.jump;
+    playerComponent.setMode(movementType);
+    _updateJumpRaycast();
+  }</code></pre>
+
+<h2>
+    <code>update(dt)</code>, paso a paso
+</h2>
+<p>
+    Cada frame recorre cinco fases en este orden. La primera actualiza los relojes, la segunda decide si hay salto,
+    la tercera ajusta la velocidad horizontal, la cuarta mantiene el raycast y la quinta sincroniza el sprite.
+</p>
+
+<h3>
+    1. Temporizadores de estado
+</h3>
+<p>
+    Si <code>_groundSensor.onGround</code> es verdadero se recargan el coyote time, el doble salto y el contador
+    de aire. En caso contrario, la línea clave del coyote time es:
+</p>
+<p>
+    <code>_coyoteTimer = (_coyoteTimer - dt).clamp(0, _coyoteTime)</code>. Aquí <code>dt</code> es el tiempo real
+    transcurrido desde el frame anterior (por ejemplo <code>0.016 s</code> a 60 FPS, <code>0.033 s</code> a
+    30 FPS). Restarlo en cada frame hace que la ventana dure lo mismo en segundos sin importar la tasa de frames:
+    con <code>_coyoteTime = 0.5</code> aguanta unos 30 frames a 60 FPS. El <code>.clamp(0, _coyoteTime)</code>
+    impide que el temporizador baje de <code>0</code> (ni que supere el máximo): cuando llega a <code>0</code> la
+    ventana expiró y ya no se permite el salto normal tras dejar el borde, aunque sigue disponible el doble salto.
+    <code>_airTime += dt</code> acumula aparte el tiempo total en el aire para controlar el margen mínimo del doble
+    salto. El buffer de salto y los temporizadores del dash también se descuentan aquí:
+</p>
+<pre><code class="language-plaintext">  @override
+  void update(double dt) {
+    //*** 1. Temporizadores de estado
+    if (_dashTimer &gt; 0) {
+      _dashTimer = (_dashTimer - dt).clamp(0, _dashDuration);
+    }
+    if (_dashCooldownTimer &gt; 0) {
+      _dashCooldownTimer = (_dashCooldownTimer - dt).clamp(0, _dashCooldown);
+    }
+    if (_groundSensor.onGround) {
+      // En suelo se recargan el coyote time y el doble salto.
+      _coyoteTimer = _coyoteTime;
+      _airTime = 0;
+      _doubleJumpUsed = false;
+    } else {
+
+      // Resta el tiempo transcurrido en este frame (dt, por ejemplo 0.016 s a 60 FPS) 
+      //al margen de coyote time.
+      // evita que baje de 0 (o que supere el máximo). Cuando llega a 0, ya expiró la 
+      //ventana para hacer el salto normal tras dejar el borde.
+      _coyoteTimer = (_coyoteTimer - dt).clamp(0, _coyoteTime);
+
+      // va contando cuanto tiempo lleva en el aire
+      _airTime += dt;
+    }
+    if (_jumpBufferTimer &gt; 0) {
+      _jumpBufferTimer = (_jumpBufferTimer - dt).clamp(0, _jumpBufferTime);
+    }</code></pre>
+
+<h3>
+    2. Consumo del jump buffer
+</h3>
+<p>
+    Si hay una pulsación de salto pendiente, se comprueba primero si el personaje está en suelo o dentro del
+    coyote time → salto normal (<code>-25</code>). Si ya está en el aire y no ha usado el doble salto (y pasó el
+    margen mínimo <code>_doubleJumpMinDelay</code>), se ejecuta el doble salto (<code>-22</code>). El orden importa:
+    un salto de coyote no consume el doble salto, así que todavía queda un segundo impulso disponible:
+</p>
+<pre><code class="language-plaintext">    //*** 2. Consumo del jump buffer
+    if (_jumpBufferTimer &gt; 0 &amp;&amp; (_groundSensor.onGround || _coyoteTimer &gt; 0)) {
+      // Salto normal o desde el coyote time (justo tras dejar un borde).
+      _executeJump(_playerNormalJump);
+      _doubleJumpUsed = false;
+    } else if (_jumpBufferTimer &gt; 0 &amp;&amp;
+        !_doubleJumpUsed &amp;&amp;
+        _airTime &gt;= _doubleJumpMinDelay) {
+      // Doble salto disponible casi de inmediato: solo un margen mínimo para
+      // evitar que una sola pulsación dispare dos saltos seguidos.
+      _doubleJumpUsed = true;
+      _executeJump(_doubleJumpVelocity);
+    }</code></pre>
+
+<h3>
+    3. Velocidad horizontal suave
+</h3>
+<p>
+    Este bloque calcula la <strong>velocidad horizontal (<code>x</code>)</strong> del jugador en cada frame,
+    siempre que no esté en medio de un dash (<code>_dashTimer &lt;= 0</code>). Y <strong>no es igual que el eje
+    <code>y</code></strong>: en <code>x</code> tú decides la velocidad con aceleración y frenado, mientras que en
+    <code>y</code> el motor Forge2D aplica la gravedad automáticamente y tú solo intervienes con impulsos puntuales
+    como el salto o el recorte al soltar la tecla. Primero se lee la intención y el estado actual:
+</p>
+<pre><code class="language-plaintext">    //*** 3. Velocidad horizontal suave
+    // Durante el dash conservamos la velocidad impulsada; después decae suave.
+    if (_dashTimer &lt;= 0) {
+      final dir = _horizontalDirection();
+      final vx = body.linearVelocity.x;
+      double newVx = vx;</code></pre>
+<p>
+    <code>dir</code> es la dirección pulsada (<code>+1</code> derecha, <code>-1</code> izquierda, <code>0</code> si
+    no hay tecla), <code>vx</code> es la velocidad horizontal que trae el cuerpo y <code>newVx</code> arranca con
+    ese mismo valor para no tocar nada si ninguna rama lo modifica. Mientras <code>_dashTimer &gt; 0</code> se omite
+    todo el bloque para no estorbar el impulso del dash.
+</p>
+
+<h4>
+    Si estás en el suelo (<code>_groundSensor.onGround</code>)
+</h4>
+<p>
+    <code>targetVx = dir * (_isRunning ? _runSpeed : _walkSpeed)</code> fija el objetivo: <code>45 m/s</code> si
+    mantienes Shift y <code>15 m/s</code> si no. Si hay tecla (<code>dir != 0</code>), se acelera hacia ese
+    objetivo a <code>_groundAcceleration</code> (<code>90 m/s²</code>); si soltaste (<code>dir == 0</code>,
+    <code>targetVx == 0</code>), se frena más rápido a <code>_groundFriction</code> (<code>120 m/s²</code>):
+</p>
+<pre><code class="language-plaintext">      if (_groundSensor.onGround) {
+        // En el suelo Shift sí permite correr y se frena rápido al soltar.
+        final targetVx = dir * (_isRunning ? _runSpeed : _walkSpeed);
+        final rate = dir != 0 ? _groundAcceleration : _groundFriction;
+        newVx = _moveTowards(vx, targetVx, rate * dt);</code></pre>
+
+<h4>
+    Si estás en el aire y pulsas una dirección (<code>else if (dir != 0)</code>)
+</h4>
+<p>
+    El objetivo se limita a <code>dir * _walkSpeed</code>: es decir, <strong>Shift no te da aceleración extra en el
+    aire</strong>. La condición <code>if (dir * vx &lt; 0 || vx.abs() &lt; targetVx)</code> es el truco clave:
+</p>
+<ul>
+    <li>
+        <code>dir * vx &lt; 0</code>: vas en sentido contrario al que pulsas (estás girando en el aire) → sí aplica
+        <code>_airAcceleration</code>.
+    </li>
+    <li>
+        <code>vx.abs() &lt; targetVx</code>: vas más lento que <code>_walkSpeed</code> → sí acelera hacia
+        <code>_walkSpeed</code>.
+    </li>
+</ul>
+<p>
+    Si ya vas más rápido en el mismo sentido (por ejemplo, saltaste corriendo a <code>45 m/s</code> o vienes de un
+    dash a <code>60 m/s</code>), la condición es falsa: no hace nada y <strong>conserva ese impulso</strong> en vez
+    de frenarte en pleno vuelo:
+</p>
+<pre><code class="language-plaintext">      } else if (dir != 0) {
+        // En el aire Shift no acelera: el objetivo máximo es _walkSpeed.
+        final targetVx = dir * _walkSpeed;
+        // Solo ajustamos si vamos más despacio o si queremos girar; si ya
+        // venimos más rápido en el mismo sentido conservamos el impulso,
+        // evitando el freno al saltar corriendo o justo tras un dash.
+        if (dir * vx &lt; 0 || vx.abs() &lt; targetVx) {
+          newVx = _moveTowards(vx, targetVx, _airAcceleration * dt);
+        }</code></pre>
+
+<h4>
+    Si estás en el aire y NO pulsas tecla (<code>else</code>)
+</h4>
+<p>
+    Se aplica un frenado muy suave hacia <code>0</code> con <code>_airDrag</code> (<code>10 m/s²</code>) para
+    conservar la inercia del salto o del dash, en lugar de cortarla en seco:
+</p>
+<pre><code class="language-plaintext">      } else {
+        // Sin tecla en el aire: rozamiento muy leve, se mantiene la inercia.
+        newVx = _moveTowards(vx, 0, _airDrag * dt);
+      }
+
+      body.linearVelocity = Vector2(newVx, body.linearVelocity.y);
+    }</code></pre>
+<p>
+    Al final, <code>body.linearVelocity = Vector2(newVx, body.linearVelocity.y)</code> respeta el <code>vy</code>
+    que Forge2D y tus saltos ya traen y solo reemplaza <code>x</code>. Reasignar el <code>Vector2</code> completo
+    es obligatorio porque <code>body.linearVelocity</code> devuelve una copia nueva desde FFI: modificar
+    <code>.x</code> o <code>.y</code> sobre el valor devuelto no surte efecto.
+</p>
+
+<h4>
+    Por qué en <code>y</code> NO es igual (la gravedad)
+</h4>
+<table>
+    <tr>
+        <th>Aspecto</th>
+        <th>Eje X (este bloque)</th>
+        <th>Eje Y (salto y gravedad)</th>
+    </tr>
+    <tr>
+        <td>Quién manda</td>
+        <td>Tu código (<code>_moveTowards</code> + <code>linearVelocity.x</code>)</td>
+        <td>Forge2D (<code>world.gravity</code>, p. ej. <code>(0, 40)</code>)</td>
+    </tr>
+    <tr>
+        <td>Cambio por frame</td>
+        <td>Acelera o frena hacia <code>targetVx</code> o <code>0</code></td>
+        <td>Acumula caída (<code>vy += g * dt</code>) de forma continua</td>
+    </tr>
+    <tr>
+        <td>Cuándo tocas <code>vy</code></td>
+        <td>Casi nunca en el <code>update</code> normal</td>
+        <td>En salto/doble salto (<code>_executeJump</code>) o recorte en <code>KeyUpEvent</code></td>
+    </tr>
+</table>
+
+<h3>
+    4. Raycast en tiempo real
+</h3>
+<p>
+    El efecto del capítulo anterior se mantiene intacto: mientras el jugador esté en el aire se recalcula el haz
+    cada frame y cada <code>0.2 s</code> se emite un pulso (eco tenue + anillo de impacto). Al aterrizar, en vez
+    de borrarlo de golpe, se llama a <code>fadeOut()</code> para que se desvanezca:
+</p>
+<pre><code class="language-plaintext">    //*** 4. Raycast en tiempo real: se recalcula cada frame para que el haz
+    // siga al jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo).
+    if (!_groundSensor.onGround) {
+      _updateJumpRaycast();
+      _raycastPulseTimer += dt;
+      if (_raycastPulseTimer &gt;= _raycastPulseInterval) {
+        _raycastPulseTimer -= _raycastPulseInterval;
+        _jumpRaycast?.pulse();
+      }
+    } else if (_jumpRaycast != null) {
+      // Al aterrizar el haz se desvanece en vez de cortarse de golpe.
+      _jumpRaycast!.fadeOut();
+      _jumpRaycast = null;
+      _raycastPulseTimer = 0;
+    }</code></pre>
+
+<h3>
+    5. Llamada a la animación
+</h3>
+<p>
+    Por último se actualiza el sprite con la velocidad y el estado de contacto ya calculados:
+</p>
+<pre><code class="language-plaintext">    //*** 5. Animación y dirección según el estado real del cuerpo
+    _updateAnimation(_horizontalDirection());
+
+    super.update(dt);
+  }</code></pre>
+
+<h2>
+    <code>_updateAnimation()</code>: el sprite sigue a la física
+</h2>
+<p>
+    Antes el estado y el volcado horizontal se decidían en <code>onKeyEvent</code>, por lo que podías aterrizar
+    mirando al revés o quedar con la animación de salto. Ahora se deriva de la velocidad real y del contacto:
+</p>
+<ul>
+    <li>
+        <code>facingDir</code> toma la dirección pulsada y, si no hay tecla, el signo de la velocidad horizontal;
+        así el facing se corrige también en el aire.
+    </li>
+    <li>
+        En el suelo se elige <code>idle</code>, caminar o correr según <code>speedX</code>; en el aire,
+        <code>jump</code> si sube o <code>fall</code> si baja.
+    </li>
+    <li>
+        <code>playerComponent.setMode()</code> solo se llama cuando el estado <em>cambia</em>: asignar la animación
+        en cada frame reiniciaría su ticker y provocaría parpadeos.
+    </li>
+</ul>
+<pre><code class="language-plaintext">  /// Elige la animación y el facing a partir de la velocidad y el contacto real,
+  /// en vez de depender del orden en que lleguen los eventos de teclado.
+  void _updateAnimation(double inputDir) {
+    // El componente hijo puede cargar después del primer frame del cuerpo.
+    if (playerComponent.animation == null) return;
+
+    final vx = body.linearVelocity.x;
+    final vy = body.linearVelocity.y;
+    final speedX = vx.abs();
+
+    // Actualizamos hacia dónde mira también en el aire (con la tecla pulsada,
+    // o con la velocidad real si no hay tecla) para no aterrizar al revés.
+    final facingDir = inputDir != 0 ? inputDir : (speedX &gt; 0.5 ? vx.sign : 0);
+    if (facingDir != 0) {
+      playerComponent.setFacing(facingDir &gt; 0);
+    }
+
+    MovementType next;
+    if (!_groundSensor.onGround) {
+      next = vy &lt; 0 ? MovementType.jump : MovementType.fall;
+    } else if (speedX &gt; _walkSpeed * 1.25) {
+      next = facingDir &gt;= 0 ? MovementType.runright : MovementType.runleft;
+    } else if (speedX &gt; 0.4) {
+      next =
+          facingDir &gt;= 0 ? MovementType.walkingright : MovementType.walkingleft;
+    } else {
+      next = MovementType.idle;
+    }
+
+    // Solo cambiamos la animación cuando el estado cambia: asignarla en cada
+    // frame reiniciaría el ticker y produciría parpadeos.
+    if (next != movementType) {
+      movementType = next;
+      playerComponent.setMode(movementType);
+    }
+
+    // Ajustamos la cadencia de los frames de caminar/correr según la velocidad.
+    playerComponent.syncAnimationSpeed(speedX, _walkSpeed, _runSpeed);
+  }</code></pre>
+
+<h2>
+    Limpieza al salir del mundo
+</h2>
+<p>
+    Además de desvanecer el rayo, se vacía <code>_keysPressed</code> para que ninguna tecla quede registrada si el
+    jugador se recrea:
+</p>
+<pre><code class="language-plaintext">  @override
+  void onRemove() {
+    // Si el jugador sale del mundo, el haz también debe desaparecer.
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    // Limpiamos el estado de teclado para no dejar teclas &quot;pegadas&quot; al reiniciar.
+    _keysPressed.clear();
+    super.onRemove();
+  }</code></pre>
+
+<h2>
+    Los dos métodos nuevos de <code>PlayerComponent</code>
+</h2>
+<p>
+    El componente del sprite recibe dos ayudas que complementan su <code>setMode()</code> existente:
+</p>
+<ul>
+    <li>
+        <code>setFacing()</code> voltea el sprite solo cuando el sentido cambia de verdad, evitando llamar a
+        <code>flipHorizontally()</code> en cada frame.
+    </li>
+    <li>
+        <code>syncAnimationSpeed()</code> ajusta la cadencia de las animaciones de caminar y correr según la
+        velocidad real. Flame 1.38.2 no expone una propiedad <code>speed</code> en <code>SpriteAnimation</code>,
+        pero sí el setter <code>stepTime</code>: reducir el tiempo de cada frame hace que la animación corra más
+        rápido. El factor se limita entre <code>0.35</code> y <code>1.6</code> para evitar cadencias extremas.
+    </li>
+</ul>
+<pre><code class="language-plaintext">  /// Cambia el sentido del sprite solo cuando realmente cambia la dirección,
+  /// evitando voltear el componente en cada frame.
+  void setFacing(bool faceRight) {
+    if (faceRight == right) return;
+    flipHorizontally();
+    right = faceRight;
+  }
+
+  /// Flame 1.38 no expone `speed` en SpriteAnimation, pero sí el setter
+  /// `stepTime`: reducimos el tiempo por frame al aumentar la velocidad para que
+  /// correr se vea claramente más rápido que caminar.
+  void syncAnimationSpeed(double speedX, double walkSpeed, double runSpeed) {
+    if (animation != walkAnimation &amp;&amp; animation != runAnimation) return;
+    final base = animation == runAnimation ? runSpeed : walkSpeed;
+    final factor = (speedX / base).clamp(0.35, 1.6);
+    animation!.stepTime = 0.08 / factor;
+  }</code></pre>
+
+<h2>
+    Constantes para afinar tras jugar
+</h2>
+<ul>
+    <li>
+        <code>_walkSpeed</code>, <code>_runSpeed</code>: velocidades objetivo en el suelo (15 y 45 m/s); en el
+        aire solo se usa <code>_walkSpeed</code> como techo al acelerar.
+    </li>
+    <li>
+        <code>_groundAcceleration</code>, <code>_groundFriction</code>, <code>_airAcceleration</code>,
+        <code>_airDrag</code>: respuesta del personaje en suelo y en aire.
+    </li>
+    <li>
+        <code>_playerNormalJump</code>, <code>_doubleJumpVelocity</code>: altura del salto simple y del doble.
+    </li>
+    <li>
+        <code>_coyoteTime</code>, <code>_jumpBufferTime</code>, <code>_doubleJumpMinDelay</code>: tolerancia del
+        salto.
+    </li>
+    <li>
+        <code>_variableJumpCutVelocity</code>, <code>_variableJumpCutMultiplier</code>: cuánto se acorta el salto
+        al soltar la tecla.
+    </li>
+    <li>
+        <code>_dashSpeed</code>, <code>_dashDuration</code>, <code>_dashCooldown</code>: ritmo y alcance del dash.
+    </li>
+</ul>
+
+<h2>
+    Cómo comprobarlo en pantalla
+</h2>
+<ul>
+    <li>
+        Tocar y soltar D / A rápido: arranque y parada progresivos, sin saltos bruscos de velocidad.
+    </li>
+    <li>
+        Pulsar izquierda y derecha a la vez: el personaje se queda quieto.
+    </li>
+    <li>
+        Saltar corriendo (con o sin Shift, con o sin teclas pulsadas en el aire): conserva la inercia horizontal en
+        vez de frenar hasta la velocidad de caminar.
+    </li>
+    <li>
+        Pulsar Shift o C en el aire: no aceleran; el dash solo responde apoyado en el suelo.
+    </li>
+    <li>
+        Saltar justo al salir de un borde (coyote time) y pulsar Space justo antes de aterrizar (jump buffer).
+    </li>
+    <li>
+        Space breve frente a Space mantenido: salto bajo frente a salto alto.
+    </li>
+    <li>
+        Doble salto inmediato tras el primero, sin la vieja espera de medio segundo, y mantener Space sin
+        repeticiones.
+    </li>
+    <li>
+        Dash con C, verificar el cooldown y que la velocidad decae suavemente al terminar.
+    </li>
+</ul>
