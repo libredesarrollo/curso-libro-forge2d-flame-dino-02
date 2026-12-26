@@ -4,6 +4,7 @@ import 'package:dino02/components/ground.dart';
 import 'package:dino02/components/ground_shadow.dart';
 import 'package:dino02/components/jump_raycast_effect.dart';
 import 'package:dino02/components/landing_dust.dart';
+import 'package:dino02/components/step_dust.dart';
 import 'package:dino02/debug_config.dart';
 import 'package:dino02/utils/ground_sensor_state.dart';
 import 'package:flame/flame.dart';
@@ -91,11 +92,16 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   static const double _bodyHalfHeight = 2.5;
   // Caída mínima (m/s) para que el aterrizaje levante polvo.
   static const double _landingDustMinVy = 8.0;
+  // Distancia recorrida en el suelo entre dos motas de polvo de paso (m).
+  // Al correr se alcanza antes en tiempo, así que aparecen con más frecuencia.
+  static const double _stepDustDistance = 4.5;
   // Sombra única que sigue al jugador durante toda la partida.
   GroundShadowEffect? _shadow;
   // Estado del frame anterior y última velocidad de caída en el aire.
   bool _wasOnGround = false;
   double _lastAirVy = 0;
+  // Acumulador de distancia para el polvo de caminar/correr.
+  double _stepDustAccum = 0;
 
   // state
   MovementType movementType = MovementType.idle;
@@ -308,6 +314,22 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       body.linearVelocity = Vector2(newVx, body.linearVelocity.y);
     }
 
+    //*** Polvo de pasos: se acumula la distancia real recorrida en el suelo y
+    // cada _stepDustDistance metros se sueltan motas detrás de los pies. Al
+    // caminar salen cada ~0.3 s y al correr mucho más seguido, sin depender de
+    // eventos de teclado ni aparecer quieto o en el aire.
+    final stepVx = body.linearVelocity.x;
+    if (_groundSensor.onGround && stepVx.abs() > 1.0) {
+      _stepDustAccum += stepVx.abs() * dt;
+      if (_stepDustAccum >= _stepDustDistance) {
+        _stepDustAccum -= _stepDustDistance;
+        _spawnStepDust(stepVx.sign);
+      }
+    } else {
+      // Al parar o despegar, dejamos medio paso para que arrancar suelte polvo pronto.
+      _stepDustAccum = _stepDustDistance * 0.5;
+    }
+
     //*** Aterrizaje: guardamos la velocidad de caída mientras estamos en el
     // aire y, en el frame en que pasamos a suelo, soltamos polvo si la caída
     // fue fuerte. Se hace antes del fundido del rayo para usar su hitPoint.
@@ -467,6 +489,16 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       // siga al jugador sin acumular efectos sueltos.
       effect.setRay(origin.clone(), end, hit?.point.clone());
     }
+  }
+
+  /// Suelta unas motas de polvo detrás de los pies al caminar o correr.
+  /// [dir] es el sentido del movimiento, así que el polvo queda a contramarcha.
+  void _spawnStepDust(double dir) {
+    final foot = Vector2(
+      body.position.x - dir * 1.0,
+      body.position.y + _bodyHalfHeight,
+    );
+    world.add(StepDustEffect(foot, direction: dir, running: _isRunning));
   }
 
   /// Crea el polvo en el punto de aterrizaje: reutiliza el último hit del rayo

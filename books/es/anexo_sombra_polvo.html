@@ -6,9 +6,10 @@
     saltar para <strong>proyectar una sombra sobre el suelo</strong> y añadir <strong>polvo al aterrizar</strong>
     como retroalimentación visual. Se agregaron dos componentes nuevos,
     <code>lib/components/ground_shadow.dart</code> y <code>lib/components/landing_dust.dart</code>, y se conectaron
-    en <code>lib/components/player.dart</code>. No se tocaron la física, <code>GroundBody</code> ni el
-    <code>customFilterCallback</code> de <code>main.dart</code>: ambos efectos solo dibujan, nunca deciden colisiones
-    ni velocidades.
+    en <code>lib/components/player.dart</code>. También se añadió polvo de pasos al caminar o correr
+    (<code>lib/components/step_dust.dart</code>). No se tocaron la física, <code>GroundBody</code> ni el
+    <code>customFilterCallback</code> de <code>main.dart</code>: los tres efectos solo dibujan, nunca deciden
+    colisiones ni velocidades.
 </p>
 
 <h2>
@@ -210,7 +211,7 @@ class GroundShadowEffect extends PositionComponent {
 }</code></pre>
 
 <h2>
-    2. El polvo: <code>lib/components/landing_dust.dart</code>
+    2. El polvo al aterrizar: <code>lib/components/landing_dust.dart</code>
 </h2>
 <p>
     <code>LandingDustEffect</code> también vive en el <code>world</code> y se coloca en el punto de aterrizaje. A
@@ -342,33 +343,189 @@ class _DustPuff {
 }</code></pre>
 
 <h2>
-    3. Conexión en <code>lib/components/player.dart</code>
+    3. El polvo al caminar o correr: <code>lib/components/step_dust.dart</code>
 </h2>
 <p>
-    Primero se importan los dos componentes nuevos:
+    Al aterrizar el polvo marca un golpe; al caminar o correr marca el <strong>ritmo de los pasos</strong>. Este
+    efecto es más discreto y breve (<code>0.28 s</code>) y no dibuja onda de impacto, solo unas motas que salen
+    <em>hacia atrás</em> del sentido de la marcha junto a una huella tenue sobre el suelo. Al igual que el polvo de
+    aterrizaje, vive en el <code>world</code> (metros), se dibuja por encima del sprite con
+    <code>priority: 10</code> y se retira solo:
+</p>
+<pre><code class="language-plaintext">/// Pequeñas motas de polvo que levantan los pies al caminar o correr.
+///
+/// A diferencia de [LandingDustEffect], no tiene onda de impacto y es más
+/// breve y discreta: se crea cada cierta distancia recorrida, se desplaza hacia
+/// atrás del sentido de marcha y se elimina sola. [running] aumenta la cantidad
+/// y la opacidad de las motas.
+class StepDustEffect extends PositionComponent {
+  StepDustEffect(
+    Vector2 footPoint, {
+    required this.direction,
+    this.running = false,
+    this.lifetime = 0.28,
+  })  : _puffs = _buildPuffs(running),
+        super(
+          position: footPoint.clone(),
+          anchor: Anchor.center,
+          // Por encima del suelo y del sprite para que se vea al pasar.
+          priority: 10,
+        );</code></pre>
+<p>
+    <code>direction</code> es el sentido del movimiento (<code>+1</code> derecha, <code>-1</code> izquierda) y se
+    usa con signo negativo para que el polvo quede a contramarcha. <code>running</code> decide si el paso fue de
+    carrera (más motas y más opacas); <code>lifetime</code> marca cuánto duran antes de llamar a
+    <code>removeFromParent()</code>:
+</p>
+<pre><code class="language-plaintext">  /// Sentido de la marcha: +1 derecha, -1 izquierda. El polvo va al contrario.
+  final double direction;
+
+  /// Si el jugador corría al generar el paso (más motas y más marcadas).
+  final bool running;
+
+  /// Duración total en segundos antes de retirarse del `world`.
+  final double lifetime;
+
+  double _elapsed = 0;
+  final List&lt;_StepPuff&gt; _puffs;</code></pre>
+<p>
+    <code>_buildPuffs()</code> devuelve 2 motas para caminar y 4 para correr, con valores fijos
+    (<code>retraso, velocidad hacia atrás, altura del arco, radio</code>) en vez de <code>Random</code>, para que
+    el efecto sea determinista y equilibrado:
+</p>
+<pre><code class="language-plaintext">  /// Motas deterministas (sin `Random`). Cada tupla es
+  /// (retraso, velocidad hacia atrás, altura del arco, radio).
+  static List&lt;_StepPuff&gt; _buildPuffs(bool running) {
+    const walkSpecs = &lt;List&lt;double&gt;&gt;[
+      [0.0, 1.6, 0.35, 0.16],
+      [0.04, 2.8, 0.5, 0.2],
+    ];
+    const runSpecs = &lt;List&lt;double&gt;&gt;[
+      [0.0, 2.4, 0.45, 0.2],
+      [0.03, 4.0, 0.75, 0.26],
+      [0.06, 5.4, 0.55, 0.18],
+      [0.02, 3.1, 0.9, 0.22],
+    ];
+    final specs = running ? runSpecs : walkSpecs;
+    return [
+      for (final s in specs)
+        _StepPuff(
+          delay: s[0],
+          backSpeed: s[1],
+          rise: s[2],
+          radius: s[3],
+        ),
+    ];
+  }</code></pre>
+<p>
+    <code>update(dt)</code> acumula el tiempo y elimina el componente al llegar a <code>lifetime</code>:
+</p>
+<pre><code class="language-plaintext">  @override
+  void update(double dt) {
+    super.update(dt);
+    _elapsed += dt;
+    if (_elapsed &gt;= lifetime) {
+      removeFromParent();
+    }
+  }</code></pre>
+<p>
+    <code>render(canvas)</code> dibuja primero la huella elíptica sobre el suelo y luego cada mota con un pequeño
+    retraso (<code>puff.delay</code>). Con <code>t</code> entre 0 y 1 la mota se desplaza hacia atrás, describe un
+    arco hacia arriba (<code>y</code> negativo porque <code>+Y</code> es hacia abajo) y se apaga; al correr la
+    opacidad base sube de <code>0.26</code> a <code>0.40</code>:
+</p>
+<pre><code class="language-plaintext">  @override
+  void render(Canvas canvas) {
+    super.render(canvas);
+
+    final t = (_elapsed / lifetime).clamp(0.0, 1.0);
+    final fade = 1.0 - t;
+    if (fade &lt;= 0) return;
+
+    // Huella tenue sobre el suelo que se ensancha y se apaga rápido.
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset.zero,
+        width: (running ? 1.3 : 0.9) + t * 0.9,
+        height: 0.18 + t * 0.14,
+      ),
+      Paint()
+        ..color = const Color(0xFFF5E8D0).withValues(alpha: fade * 0.16),
+    );
+
+    // Cada mota sale retrasada un instante, se queda atrás del personaje,
+    // sube un poco (en este juego +Y es hacia abajo) y se desvanece.
+    final baseAlpha = running ? 0.4 : 0.26;
+    for (final puff in _puffs) {
+      final span = lifetime - puff.delay;
+      final localT = ((_elapsed - puff.delay) / span).clamp(0.0, 1.0);
+      if (localT &lt;= 0) continue;
+      final localFade = 1.0 - localT;
+      final x = -direction * puff.backSpeed * localT;
+      final y = -puff.rise * math.sin(math.pi * localT);
+      final radius = puff.radius * (1.0 + localT * 0.8);
+      canvas.drawCircle(
+        Offset(x, y),
+        radius,
+        Paint()
+          ..color =
+              const Color(0xFFE6D2B5).withValues(alpha: localFade * baseAlpha),
+      );
+    }
+  }</code></pre>
+<p>
+    <code>_StepPuff</code> agrupa los cuatro datos de cada mota:
+</p>
+<pre><code class="language-plaintext">/// Datos de una mota individual de polvo de paso.
+class _StepPuff {
+  _StepPuff({
+    required this.delay,
+    required this.backSpeed,
+    required this.rise,
+    required this.radius,
+  });
+
+  final double delay;
+  final double backSpeed;
+  final double rise;
+  final double radius;
+}</code></pre>
+
+<h2>
+    4. Conexión en <code>lib/components/player.dart</code>
+</h2>
+<p>
+    Primero se importan los tres componentes nuevos:
 </p>
 <pre><code class="language-plaintext">import &#x27;package:dino02/components/ground.dart&#x27;;
 import &#x27;package:dino02/components/ground_shadow.dart&#x27;;
 import &#x27;package:dino02/components/jump_raycast_effect.dart&#x27;;
-import &#x27;package:dino02/components/landing_dust.dart&#x27;;</code></pre>
+import &#x27;package:dino02/components/landing_dust.dart&#x27;;
+import &#x27;package:dino02/components/step_dust.dart&#x27;;</code></pre>
 <p>
     Luego aparecen las variables que gobiernan el efecto. <code>_bodyHalfHeight = 2.5</code> es la mitad de la
     altura del cuerpo físico (<code>Polygon.box(3, 5)</code>): distancia desde el centro hasta los pies, necesaria
     tanto para colocar la sombra en el suelo como para medir la altura sobre la plataforma.
-    <code>_landingDustMinVy = 8.0</code> filtra los aterrizajes suaves. <code>_shadow</code> es la única sombra de
-    toda la partida; <code>_wasOnGround</code> y <code>_lastAirVy</code> sirven para detectar el instante exacto
-    del aterrizaje y saber con qué fuerza se cayó:
+    <code>_landingDustMinVy = 8.0</code> filtra los aterrizajes suaves. <code>_stepDustDistance = 4.5</code> y
+    <code>_stepDustAccum</code> llevan la cuenta de los metros recorridos para el polvo de pasos. <code>_shadow</code>
+    es la única sombra de toda la partida; <code>_wasOnGround</code> y <code>_lastAirVy</code> sirven para detectar
+    el instante exacto del aterrizaje y saber con qué fuerza se cayó:
 </p>
 <pre><code class="language-plaintext">  //*** retroalimentación visual: sombra proyectada y polvo al aterrizar
   // Mitad de la altura del cuerpo (Polygon.box(3, 5)): distancia del centro a los pies.
   static const double _bodyHalfHeight = 2.5;
   // Caída mínima (m/s) para que el aterrizaje levante polvo.
   static const double _landingDustMinVy = 8.0;
+  // Distancia recorrida en el suelo entre dos motas de polvo de paso (m).
+  // Al correr se alcanza antes en tiempo, así que aparecen con más frecuencia.
+  static const double _stepDustDistance = 4.5;
   // Sombra única que sigue al jugador durante toda la partida.
   GroundShadowEffect? _shadow;
   // Estado del frame anterior y última velocidad de caída en el aire.
   bool _wasOnGround = false;
-  double _lastAirVy = 0;</code></pre>
+  double _lastAirVy = 0;
+  // Acumulador de distancia para el polvo de caminar/correr.
+  double _stepDustAccum = 0;</code></pre>
 <p>
     En <code>onLoad()</code> se crea la sombra y se añade al <code>world</code> ya situada bajo los pies, con
     <code>setGrounded()</code>, para que desde el primer frame aparezca en su sitio. El <code>await super.onLoad()</code>
@@ -406,6 +563,26 @@ import &#x27;package:dino02/components/landing_dust.dart&#x27;;</code></pre>
       _shadow?.hide();
     }</code></pre>
 <p>
+    Justo antes, y también al final de la fase 3, se acumula <code>vx.abs() * dt</code> mientras haya suelo y
+    movimiento horizontal. Cada <code>_stepDustDistance = 4.5 m</code> se llama a <code>_spawnStepDust()</code>:
+    caminando a <code>15 m/s</code> salen unas 3 motas por segundo y corriendo a <code>45 m/s</code> casi el
+    triple, sin depender de eventos de teclado ni aparecer quieto o en el aire. Al parar o despegar el acumulador
+    vuelve a medio paso (<code>2.25 m</code>) para que arrancar suelte polvo enseguida:
+<pre><code class="language-plaintext">    //*** Polvo de pasos: se acumula la distancia real recorrida en el suelo y
+    // cada _stepDustDistance metros se sueltan motas detrás de los pies. Al
+    // caminar salen cada ~0.3 s y al correr mucho más seguido, sin depender de
+    // eventos de teclado ni aparecer quieto o en el aire.
+    final stepVx = body.linearVelocity.x;
+    if (_groundSensor.onGround &amp;&amp; stepVx.abs() &gt; 1.0) {
+      _stepDustAccum += stepVx.abs() * dt;
+      if (_stepDustAccum &gt;= _stepDustDistance) {
+        _stepDustAccum -= _stepDustDistance;
+        _spawnStepDust(stepVx.sign);
+      }
+    } else {
+      // Al parar o despegar, dejamos medio paso para que arrancar suelte polvo pronto.
+      _stepDustAccum = _stepDustDistance * 0.5;
+    }</code></pre>
     La detección del aterrizaje va al final de la fase 3 de <code>update(dt)</code>, antes de que la fase 4
     desvanezca el rayo, para poder reutilizar su <code>hitPoint</code>. Mientras no hay suelo se guarda la
     velocidad vertical (<code>_lastAirVy</code>, positiva al caer). En el frame en que <code>_groundSensor.onGround</code>
@@ -448,6 +625,17 @@ import &#x27;package:dino02/components/landing_dust.dart&#x27;;</code></pre>
       }
     }</code></pre>
 <p>
+    <code>_spawnStepDust(dir)</code> coloca el punto un metro detrás del centro del cuerpo (a la altura de los
+    pies) y pasa el sentido de la marcha junto con <code>_isRunning</code> para elegir entre 2 o 4 motas:
+<pre><code class="language-plaintext">  /// Suelta unas motas de polvo detrás de los pies al caminar o correr.
+  /// [dir] es el sentido del movimiento, así que el polvo queda a contramarcha.
+  void _spawnStepDust(double dir) {
+    final foot = Vector2(
+      body.position.x - dir * 1.0,
+      body.position.y + _bodyHalfHeight,
+    );
+    world.add(StepDustEffect(foot, direction: dir, running: _isRunning));
+  }</code></pre>
     <code>_spawnLandingDust()</code> elige el punto de impacto del último rayo (o, si no hubiera rayo activo, los
     pies del cuerpo) y calcula la intensidad a partir de <code>_lastAirVy</code>: entre <code>0.6</code> para una
     caída moderada y <code>1.6</code> para una caída fuerte. Después agrega el efecto al <code>world</code>:
@@ -491,9 +679,14 @@ import &#x27;package:dino02/components/landing_dust.dart&#x27;;</code></pre>
         <code>12.0</code>) o subir el factor <code>0.65</code> de <code>_targetScale</code>.
     </li>
     <li>
-        <strong>Más o menos polvo</strong>: cambiar <code>_landingDustMinVy</code> en <code>PlayerBody</code>
-        (más alto = solo caídas más fuertes) o <code>lifetime</code> y <code>intensity</code> en
-        <code>LandingDustEffect</code>.
+        <strong>Más o menos polvo al aterrizar</strong>: cambiar <code>_landingDustMinVy</code> en
+        <code>PlayerBody</code> (más alto = solo caídas más fuertes) o <code>lifetime</code> y
+        <code>intensity</code> en <code>LandingDustEffect</code>.
+    </li>
+    <li>
+        <strong>Polvo de pasos más frecuente o más fuerte</strong>: bajar <code>_stepDustDistance</code> en
+        <code>PlayerBody</code> (menos metros entre motas), o subir <code>baseAlpha</code> y los radios en
+        <code>StepDustEffect</code>.
     </li>
     <li>
         <strong>Suavizado de la sombra</strong>: <code>_smoothing = 18.0</code>; valores más altos la hacen más
@@ -507,5 +700,5 @@ import &#x27;package:dino02/components/landing_dust.dart&#x27;;</code></pre>
 <p>
     El haz del raycast, sus ecos y el anillo de impacto siguen funcionando como antes; la sombra y el polvo se
     apoyan en esa información sin sustituirla. Tampoco cambiaron el movimiento horizontal, el salto, el dash, los
-    contactos ni las colisiones: los dos archivos nuevos solo dibujan en el <code>world</code>.
+    contactos ni las colisiones: los tres archivos nuevos solo dibujan en el <code>world</code>.
 </p>
