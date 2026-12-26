@@ -42,6 +42,11 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   final double _dashDuration = 0.15;
   double _dashTimer = 0;
 
+  //*** raycast de suelo en tiempo real mientras el jugador está en el aire
+  static const double _raycastPulseInterval = 0.2;
+  JumpRaycastEffect? _jumpRaycast;
+  double _raycastPulseTimer = 0;
+
   // state
   MovementType movementType = MovementType.idle;
 
@@ -142,15 +147,15 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
         _playerMove.y = _playerNormalJump;
         _doubleJump = false;
         _elapseTimeToDoubleJump = 0;
-        // dispara el raycast visual hacia abajo al saltar
-        _spawnJumpRaycast();
+        // crea/actualiza el raycast visual hacia abajo al instante
+        _updateJumpRaycast();
       } else if (_elapseTimeToDoubleJump >= _timeToDoubleJump && !_doubleJump) {
         // doble salto
         _doubleJump = true;
         movementType = MovementType.jump;
         _playerMove.y = _playerNormalJump;
-        // también se dispara en el doble salto
-        _spawnJumpRaycast();
+        // también se activa en el doble salto
+        _updateJumpRaycast();
       }
     }
     // if (keysPressed.contains((LogicalKeyboardKey.space))) {
@@ -203,6 +208,22 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     } else if (_groundSensor.onGround) {
       _elapseTimeToDoubleJump = 0;
       _doubleJump = false;
+    }
+
+    // Raycast en tiempo real: se recalcula cada frame para que el haz siga al
+    // jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo de impacto).
+    if (!_groundSensor.onGround) {
+      _updateJumpRaycast();
+      _raycastPulseTimer += dt;
+      if (_raycastPulseTimer >= _raycastPulseInterval) {
+        _raycastPulseTimer -= _raycastPulseInterval;
+        _jumpRaycast?.pulse();
+      }
+    } else if (_jumpRaycast != null) {
+      // Al aterrizar el haz se desvanece en vez de cortarse de golpe.
+      _jumpRaycast!.fadeOut();
+      _jumpRaycast = null;
+      _raycastPulseTimer = 0;
     }
 
     // Aplicar velocidad horizontal y salto puntual
@@ -266,10 +287,19 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     super.update(dt);
   }
 
-  /// Lanza un raycast real hacia abajo desde el centro del jugador y crea el
-  /// efecto visual hasta el suelo (o hasta la distancia máxima si no hay impacto).
+  @override
+  void onRemove() {
+    // Si el jugador sale del mundo, el haz también debe desaparecer.
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    super.onRemove();
+  }
+
+  /// Lanza un raycast real hacia abajo desde el centro del jugador y actualiza
+  /// el único efecto visual (haz hasta el suelo o hasta la distancia máxima).
+  /// Se llama al saltar y en cada frame mientras está en el aire.
   /// Solo detecta: no modifica la física ni el sensor de contactos del salto.
-  void _spawnJumpRaycast() {
+  void _updateJumpRaycast() {
     // Origen en el CENTRO del cuerpo, no justo bajo los pies:
     // GroundBody es un Segment (sin grosor) y al estar apoyado el jugador la
     // base coincide con ese segmento. Si el rayo naciera por debajo de la base
@@ -310,13 +340,20 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
     // Si no hay suelo a la distancia máxima, el haz termina igual en maxDistance.
     final end = hit?.point.clone() ?? (origin + translation);
-    world.add(
-      JumpRaycastEffect(
+    final effect = _jumpRaycast;
+    if (effect == null) {
+      // Primer frame del salto: se crea un único componente y pulsa al instante.
+      _jumpRaycast = JumpRaycastEffect(
         start: origin.clone(),
         end: end,
         hitPoint: hit?.point.clone(),
-      ),
-    );
+      )..pulse();
+      world.add(_jumpRaycast!);
+    } else {
+      // Frames siguientes: reutilizamos el mismo componente para que el haz
+      // siga al jugador sin acumular efectos sueltos.
+      effect.setRay(origin.clone(), end, hit?.point.clone());
+    }
   }
 
   // *** contatcs
