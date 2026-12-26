@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dino02/components/ground.dart';
+import 'package:dino02/components/jump_raycast_effect.dart';
 import 'package:dino02/debug_config.dart';
 import 'package:dino02/utils/ground_sensor_state.dart';
 import 'package:flame/flame.dart';
@@ -131,18 +132,25 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     }
 
     // JUMP / DOUBLE JUMP
-    if ((keysPressed.contains(LogicalKeyboardKey.space) || keysPressed.contains(LogicalKeyboardKey.arrowUp)) &&
+    if ((keysPressed.contains(LogicalKeyboardKey.space) ||
+            keysPressed.contains(LogicalKeyboardKey.arrowUp)) &&
         event is KeyDownEvent) {
       print(_groundSensor.onGround.toString());
       if (_groundSensor.onGround) {
+        // salto simple
         movementType = MovementType.jump;
         _playerMove.y = _playerNormalJump;
         _doubleJump = false;
         _elapseTimeToDoubleJump = 0;
+        // dispara el raycast visual hacia abajo al saltar
+        _spawnJumpRaycast();
       } else if (_elapseTimeToDoubleJump >= _timeToDoubleJump && !_doubleJump) {
+        // doble salto
         _doubleJump = true;
         movementType = MovementType.jump;
         _playerMove.y = _playerNormalJump;
+        // también se dispara en el doble salto
+        _spawnJumpRaycast();
       }
     }
     // if (keysPressed.contains((LogicalKeyboardKey.space))) {
@@ -256,6 +264,59 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     // // // // print(movementType.toString());
 
     super.update(dt);
+  }
+
+  /// Lanza un raycast real hacia abajo desde el centro del jugador y crea el
+  /// efecto visual hasta el suelo (o hasta la distancia máxima si no hay impacto).
+  /// Solo detecta: no modifica la física ni el sensor de contactos del salto.
+  void _spawnJumpRaycast() {
+    // Origen en el CENTRO del cuerpo, no justo bajo los pies:
+    // GroundBody es un Segment (sin grosor) y al estar apoyado el jugador la
+    // base coincide con ese segmento. Si el rayo naciera por debajo de la base
+    // (p. ej. upperBound.y + 0.1), cruzaría el suelo sin chocar y no lo detectaría.
+    // Al nacer dentro del propio PlayerBody, el callback ignora el auto-impacto
+    // (fraction=0, normal=[0,0]) y deja seguir el rayo hacia el suelo.
+    // En este juego +Y es hacia abajo (gravedad = Vector2(0, 40)).
+    final origin = body.position.clone();
+    const maxDistance = 35.0; // 5 para salir del cuerpo + 30 por debajo de los pies
+    // castRay recibe una traslación (longitud del rayo), no un punto final.
+    final translation = Vector2(0, maxDistance);
+
+    // -1 ignora el hit y continúa el rayo; 0 se detiene en el primer hit válido.
+    RayHit? hit;
+    world.castRay(origin, translation, (candidate) {
+      if (candidate.shape.body.userData == this) {
+        return -1; // ignorar el propio jugador
+      }
+      hit = candidate;
+      return 0; // primer suelo/plataforma encontrado
+    });
+
+    // Log de depuración opcional: descomentar para ver a qué cuerpo golpeó
+    // cada candidato (userData es PlayerBody o GroundBody en este proyecto).
+    for (final candidate in world.castRayAll(origin, translation)) {
+      final hitBody = candidate.shape.body;
+      final owner = hitBody.userData;
+      print(''
+          'owner=${owner?.runtimeType}, '
+          'name=${hitBody.name}, '
+          'shape=${candidate.shape.type}, '
+          'point=${candidate.point}, '
+          'normal=${candidate.normal}, '
+          'fraction=${candidate.fraction}, '
+          'distancia=${candidate.fraction * maxDistance}, '
+          'bodyPos=${hitBody.position}');
+    }
+
+    // Si no hay suelo a la distancia máxima, el haz termina igual en maxDistance.
+    final end = hit?.point.clone() ?? (origin + translation);
+    world.add(
+      JumpRaycastEffect(
+        start: origin.clone(),
+        end: end,
+        hitPoint: hit?.point.clone(),
+      ),
+    );
   }
 
   // *** contatcs
