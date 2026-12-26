@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:dino02/components/ground.dart';
+import 'package:dino02/components/ground_shadow.dart';
 import 'package:dino02/components/jump_raycast_effect.dart';
+import 'package:dino02/components/landing_dust.dart';
 import 'package:dino02/debug_config.dart';
 import 'package:dino02/utils/ground_sensor_state.dart';
 import 'package:flame/flame.dart';
@@ -84,18 +86,36 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   JumpRaycastEffect? _jumpRaycast;
   double _raycastPulseTimer = 0;
 
+  //*** retroalimentación visual: sombra proyectada y polvo al aterrizar
+  // Mitad de la altura del cuerpo (Polygon.box(3, 5)): distancia del centro a los pies.
+  static const double _bodyHalfHeight = 2.5;
+  // Caída mínima (m/s) para que el aterrizaje levante polvo.
+  static const double _landingDustMinVy = 8.0;
+  // Sombra única que sigue al jugador durante toda la partida.
+  GroundShadowEffect? _shadow;
+  // Estado del frame anterior y última velocidad de caída en el aire.
+  bool _wasOnGround = false;
+  double _lastAirVy = 0;
+
   // state
   MovementType movementType = MovementType.idle;
 
   PlayerBody();
 
   @override
-  Future<void> onLoad() {
+  Future<void> onLoad() async {
+    // BodyComponent.onLoad() es el que crea `body` y asigna `world`, así que
+    // hay que esperarlo antes de leer la posición del jugador.
+    await super.onLoad();
     // renderBody = false;
     renderBody = DebugConfig.showHitboxes;
     playerComponent = PlayerComponent();
     add(playerComponent);
-    return super.onLoad();
+    // La sombra se agrega al world (coordenadas en metros) y arranca en el suelo
+    // bajo los pies del jugador, con prioridad negativa para ir detrás del sprite.
+    _shadow = GroundShadowEffect()
+      ..setGrounded(body.position.x, body.position.y + _bodyHalfHeight);
+    world.add(_shadow!);
   }
 
   @override
@@ -288,6 +308,16 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       body.linearVelocity = Vector2(newVx, body.linearVelocity.y);
     }
 
+    //*** Aterrizaje: guardamos la velocidad de caída mientras estamos en el
+    // aire y, en el frame en que pasamos a suelo, soltamos polvo si la caída
+    // fue fuerte. Se hace antes del fundido del rayo para usar su hitPoint.
+    if (!_groundSensor.onGround) {
+      _lastAirVy = body.linearVelocity.y;
+    } else if (!_wasOnGround && _lastAirVy >= _landingDustMinVy) {
+      _spawnLandingDust();
+    }
+    _wasOnGround = _groundSensor.onGround;
+
     //*** 4. Raycast en tiempo real: se recalcula cada frame para que el haz
     // siga al jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo).
     if (!_groundSensor.onGround) {
@@ -296,12 +326,17 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       if (_raycastPulseTimer >= _raycastPulseInterval) {
         _raycastPulseTimer -= _raycastPulseInterval;
         _jumpRaycast?.pulse();
+        _shadow?.pulse();
       }
-    } else if (_jumpRaycast != null) {
-      // Al aterrizar el haz se desvanece en vez de cortarse de golpe.
-      _jumpRaycast!.fadeOut();
-      _jumpRaycast = null;
-      _raycastPulseTimer = 0;
+    } else {
+      // En suelo la sombra queda pegada a los pies, compacta y oscura.
+      _shadow?.setGrounded(body.position.x, body.position.y + _bodyHalfHeight);
+      if (_jumpRaycast != null) {
+        // Al aterrizar el haz se desvanece en vez de cortarse de golpe.
+        _jumpRaycast!.fadeOut();
+        _jumpRaycast = null;
+        _raycastPulseTimer = 0;
+      }
     }
 
     //*** 5. Animación y dirección según el estado real del cuerpo
@@ -352,16 +387,18 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
   @override
   void onRemove() {
-    // Si el jugador sale del mundo, el haz también debe desaparecer.
+    // Si el jugador sale del mundo, el haz y la sombra también deben desaparecer.
     _jumpRaycast?.fadeOut();
     _jumpRaycast = null;
+    _shadow?.removeFromParent();
+    _shadow = null;
     // Limpiamos el estado de teclado para no dejar teclas "pegadas" al reiniciar.
     _keysPressed.clear();
     super.onRemove();
   }
 
   /// Lanza un raycast real hacia abajo desde el centro del jugador y actualiza
-  /// el único efecto visual (haz hasta el suelo o hasta la distancia máxima).
+  /// el haz hasta el suelo (o hasta la distancia máxima) y la sombra proyectada.
   /// Se llama al saltar y en cada frame mientras está en el aire.
   /// Solo detecta: no modifica la física ni el sensor de contactos del salto.
   void _updateJumpRaycast() {
@@ -405,6 +442,17 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
     // Si no hay suelo a la distancia máxima, el haz termina igual en maxDistance.
     final end = hit?.point.clone() ?? (origin + translation);
+
+    // La sombra usa el punto de impacto y la altura de los pies sobre el suelo.
+    // Si el rayo no encontró plataforma, se apaga suavemente en vez de flotar.
+    if (hit != null) {
+      final heightAboveGround =
+          (end.y - origin.y - _bodyHalfHeight).clamp(0.0, maxDistance);
+      _shadow?.setFromRaycast(end, heightAboveGround);
+    } else {
+      _shadow?.hide();
+    }
+
     final effect = _jumpRaycast;
     if (effect == null) {
       // Primer frame del salto: se crea un único componente y pulsa al instante.
@@ -419,6 +467,15 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       // siga al jugador sin acumular efectos sueltos.
       effect.setRay(origin.clone(), end, hit?.point.clone());
     }
+  }
+
+  /// Crea el polvo en el punto de aterrizaje: reutiliza el último hit del rayo
+  /// (justo sobre la plataforma) y escala la nube con la velocidad de caída.
+  void _spawnLandingDust() {
+    final point = _jumpRaycast?.hitPoint?.clone() ??
+        Vector2(body.position.x, body.position.y + _bodyHalfHeight);
+    final intensity = (_lastAirVy / 25.0).clamp(0.6, 1.6);
+    world.add(LandingDustEffect(point, intensity: intensity));
   }
 
   // *** contatcs

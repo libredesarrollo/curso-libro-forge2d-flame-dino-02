@@ -1,0 +1,466 @@
+<h1>
+    Anexo: Sombra proyectada y polvo al aterrizar
+</h1>
+<p>
+    Este capítulo recoge el punto 3 de <code>IDEAS_MEJORAS.md</code>: aprovechar el raycast que ya se lanza al
+    saltar para <strong>proyectar una sombra sobre el suelo</strong> y añadir <strong>polvo al aterrizar</strong>
+    como retroalimentación visual. Se agregaron dos componentes nuevos,
+    <code>lib/components/ground_shadow.dart</code> y <code>lib/components/landing_dust.dart</code>, y se conectaron
+    en <code>lib/components/player.dart</code>. No se tocaron la física, <code>GroundBody</code> ni el
+    <code>customFilterCallback</code> de <code>main.dart</code>: ambos efectos solo dibujan, nunca deciden colisiones
+    ni velocidades.
+</p>
+
+<h2>
+    ¿Para qué sirven?
+</h2>
+<p>
+    La sombra resuelve un problema de lectura: cuando el personaje salta, sin una referencia en el suelo cuesta
+    calcular a qué altura va y sobre qué plataforma va a caer. El rayo hacia abajo ya conoce el
+    <code>hitPoint</code> y la distancia en cada frame; basta con dibujar una elipse en ese punto que se encoge y
+    se vuelve más tenue cuanto más alto esté el jugador. El polvo, por su parte, confirma el impacto: aparece solo
+    cuando la caída fue lo bastante fuerte y se disipa en menos de medio segundo, así que no ensucia la pantalla al
+    caminar ni al dar saltos cortos.
+</p>
+
+<h2>
+    1. La sombra: <code>lib/components/ground_shadow.dart</code>
+</h2>
+<p>
+    <code>GroundShadowEffect</code> es un <code>PositionComponent</code> que se agrega directamente al
+    <code>world</code>, por lo que su <code>position</code> está en <strong>metros del mundo</strong> (igual que
+    <code>JumpRaycastEffect</code>), no en píxeles de pantalla. El <code>priority: -10</code> lo sitúa detrás del
+    sprite para que la sombra no tape los pies del personaje:
+</p>
+<pre><code class="language-plaintext">/// Sombra elíptica dibujada en el punto donde el raycast toca el suelo.
+///
+/// Vive en el `world` (coordenadas en metros, igual que [JumpRaycastEffect]) y
+/// se actualiza con la distancia entre el jugador y el impacto del rayo: cuanto
+/// más alto está el personaje, más pequeña y más tenue se vuelve la sombra.
+/// [priority] negativo la coloca detrás del sprite para no taparle los pies.
+class GroundShadowEffect extends PositionComponent {
+  GroundShadowEffect({
+    this.baseWidth = 4.6,
+    this.baseHeight = 1.2,
+    this.maxHeight = 18.0,
+    this.maxOpacity = 0.38,
+    this.minOpacity = 0.06,
+  }) : super(
+          position: Vector2.zero(),
+          anchor: Anchor.center,
+          priority: -10,
+        );</code></pre>
+<p>
+    Los parámetros del constructor permiten afinar el efecto sin tocar la lógica: <code>baseWidth</code> y
+    <code>baseHeight</code> son el tamaño de la sombra apoyada (en metros), <code>maxHeight</code> es la altura a
+    la que se alcanza el mínimo, y <code>maxOpacity</code> / <code>minOpacity</code> acotan la transparencia. El
+    resto son variables de estado para suavizar los cambios y sincronizar el destello con el pulso del rayo:
+</p>
+<pre><code class="language-plaintext">  /// Tamaño de la sombra cuando el jugador está apoyado (en metros).
+  final double baseWidth;
+  final double baseHeight;
+
+  /// Altura a partir de la cual la sombra alcanza su tamaño y opacidad mínimos.
+  final double maxHeight;
+
+  /// Opacidad en el suelo y en lo más alto, respectivamente.
+  final double maxOpacity;
+  final double minOpacity;
+
+  /// Qué tan rápido se suavizan cambios de posición, tamaño y opacidad.
+  static const double _smoothing = 18.0;
+
+  /// Duración del leve destello ligado al pulso del raycast (0.2 s).
+  static const double _pulseDuration = 0.2;
+
+  final Vector2 _targetPosition = Vector2.zero();
+  double _targetScale = 1.0;
+  double _targetOpacity = 1.0;
+  double _currentScale = 1.0;
+  double _currentOpacity = 1.0;
+  double _pulseGlow = 0;
+  bool _hasGround = true;
+  bool _initialized = false;</code></pre>
+<p>
+    <code>setFromRaycast()</code> es el puente con el raycast. Recibe el <code>hitPoint</code> y la altura de los
+    pies sobre el suelo, calcula <code>t = altura / maxHeight</code> (entre 0 y 1) y con él reduce la escala de
+    <code>1.0</code> a <code>0.35</code> y la opacidad de <code>maxOpacity</code> a <code>minOpacity</code>. La
+    sombra se mantiene centrada en <code>hitPoint</code>, es decir, justo donde el rayo tocó la plataforma:
+</p>
+<pre><code class="language-plaintext">  /// Actualiza la sombra con el resultado del raycast: se sitúa en [hitPoint]
+  /// y se encoge/atenúa según [heightAboveGround] (metros sobre el suelo).
+  void setFromRaycast(Vector2 hitPoint, double heightAboveGround) {
+    _hasGround = true;
+    _targetPosition.setValues(hitPoint.x, hitPoint.y);
+    final t = heightAboveGround.clamp(0.0, maxHeight) / maxHeight;
+    _targetScale = 1.0 - t * 0.65; // de 1.0 en el suelo a 0.35 arriba
+    _targetOpacity = maxOpacity - t * (maxOpacity - minOpacity);
+  }</code></pre>
+<p>
+    Cuando el jugador está en el suelo se usa <code>setGrounded()</code> para dejarla compacta y oscura bajo los
+    pies. <code>hide()</code> apaga la sombra si el rayo no encontró ninguna plataforma dentro de la distancia
+    máxima. <code>pulse()</code> enciende un destello breve que el <code>update()</code> va apagando, ligado al
+    pulso que el raycast emite cada <code>0.2 s</code>:
+</p>
+<pre><code class="language-plaintext">  /// Sombra compacta y oscura mientras el jugador está apoyado en [groundY].
+  void setGrounded(double x, double groundY) {
+    _hasGround = true;
+    _targetPosition.setValues(x, groundY);
+    _targetScale = 1.0;
+    _targetOpacity = maxOpacity;
+  }
+
+  /// El rayo no encontró suelo a la distancia máxima: apaga la sombra suave.
+  void hide() =&gt; _hasGround = false;
+
+  /// Pequeño destello sincronizado con el pulso del raycast cada 0.2 s.
+  void pulse() =&gt; _pulseGlow = 1.0;</code></pre>
+<p>
+    <code>update(dt)</code> interpola posición, escala y opacidad hacia los objetivos con un factor
+    <code>dt * _smoothing</code> para que los saltos entre plataformas no produzcan saltos bruscos de sombra. En el
+    primer frame copia la posición objetivo directamente (<code>_initialized</code>) para que la sombra no «vuele»
+    desde el origen del mundo hasta los pies. Si <code>_hasGround</code> es falso, el objetivo de opacidad pasa a
+    <code>0</code> y la sombra se desvanece:
+</p>
+<pre><code class="language-plaintext">  @override
+  void update(double dt) {
+    super.update(dt);
+
+    // En el primer frame situamos la sombra directamente en su sitio para que
+    // no &quot;vuele&quot; desde el origen del mundo hasta los pies del jugador.
+    if (!_initialized) {
+      position.setFrom(_targetPosition);
+      _currentScale = _targetScale;
+      _currentOpacity = _targetOpacity;
+      _initialized = true;
+    }
+
+    if (!_hasGround) _targetOpacity = 0;
+
+    final k = (dt * _smoothing).clamp(0.0, 1.0);
+    position.lerp(_targetPosition, k);
+    _currentScale += (_targetScale - _currentScale) * k;
+    _currentOpacity += (_targetOpacity - _currentOpacity) * k;
+    _pulseGlow = (_pulseGlow - dt / _pulseDuration).clamp(0.0, 1.0);
+  }</code></pre>
+<p>
+    <code>render(canvas)</code> dibuja una única elipse con <code>drawOval</code>, centrada en el origen del
+    componente (<code>Offset.zero</code>, porque el <code>anchor</code> es <code>Anchor.center</code>). El
+    destello del pulso suma como máximo <code>0.08</code> de opacidad; si el total es casi cero ni se dibuja:
+</p>
+<pre><code class="language-plaintext">  @override
+  void render(Canvas canvas) {
+    super.render(canvas);
+
+    final alpha = (_currentOpacity + _pulseGlow * 0.08).clamp(0.0, 1.0);
+    if (alpha &lt;= 0.01) return;
+
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset.zero,
+        width: baseWidth * _currentScale,
+        height: baseHeight * _currentScale,
+      ),
+      Paint()..color = const Color(0xFF000000).withValues(alpha: alpha),
+    );
+  }
+}</code></pre>
+
+<h2>
+    2. El polvo: <code>lib/components/landing_dust.dart</code>
+</h2>
+<p>
+    <code>LandingDustEffect</code> también vive en el <code>world</code> y se coloca en el punto de aterrizaje. A
+    diferencia de la sombra, es un efecto <strong>de un solo uso</strong>: nace al tocar suelo, anima durante
+    <code>lifetime</code> segundos y se elimina solo con <code>removeFromParent()</code>. El
+    <code>priority: 10</code> lo dibuja por encima del personaje para que las motas se vean al caer:
+</p>
+<pre><code class="language-plaintext">/// Pequeña nube de polvo que aparece al aterrizar y se borra sola.
+///
+/// Se crea en el punto de impacto del suelo (coordenadas del `world`, en
+/// metros), reparte varias motas a izquierda y derecha con un arco corto hacia
+/// arriba y dibuja además una onda elíptica sobre la superficie. [intensity]
+/// escala el tamaño y el alcance según la velocidad de caída.
+class LandingDustEffect extends PositionComponent {
+  LandingDustEffect(
+    Vector2 landingPoint, {
+    this.intensity = 1.0,
+    this.lifetime = 0.45,
+  })  : _puffs = _buildPuffs(),
+        super(
+          position: landingPoint.clone(),
+          anchor: Anchor.center,
+          // Por encima del suelo y del sprite para que el polvo se vea al caer.
+          priority: 10,
+        );</code></pre>
+<p>
+    <code>intensity</code> escala tamaño y recorrido según la velocidad de caída; <code>lifetime</code> controla
+    cuánto dura la nube y <code>_puffs</code> guarda las motas creadas en el constructor:
+</p>
+<pre><code class="language-plaintext">  /// Escala del efecto según la fuerza del aterrizaje.
+  final double intensity;
+
+  /// Duración total en segundos antes de eliminarse del `world`.
+  final double lifetime;
+
+  double _elapsed = 0;
+  final List&lt;_DustPuff&gt; _puffs;</code></pre>
+<p>
+    <code>_buildPuffs()</code> define 8 motas con valores fijos (sentido horizontal, velocidad, altura del arco y
+    radio) en vez de usar <code>Random</code>: el efecto queda determinista y equilibrado a ambos lados del
+    personaje:
+</p>
+<pre><code class="language-plaintext">  /// Motas deterministas (sin `Random`) para que el efecto sea reproducible.
+  /// Cada tupla es (sentido X, velocidad horizontal, altura del arco, radio).
+  static List&lt;_DustPuff&gt; _buildPuffs() {
+    const specs = &lt;List&lt;double&gt;&gt;[
+      [-1, 3.2, 0.5, 0.28],
+      [-1, 5.4, 0.9, 0.36],
+      [-1, 7.6, 0.55, 0.24],
+      [-1, 2.0, 1.1, 0.22],
+      [1, 2.0, 1.1, 0.22],
+      [1, 7.6, 0.55, 0.24],
+      [1, 5.4, 0.9, 0.36],
+      [1, 3.2, 0.5, 0.28],
+    ];
+    return [
+      for (final s in specs)
+        _DustPuff(
+          dirX: s[0],
+          speedX: s[1],
+          rise: s[2],
+          radius: s[3],
+        ),
+    ];
+  }</code></pre>
+<p>
+    <code>update(dt)</code> solo acumula el tiempo transcurrido y, al superar <code>lifetime</code>, retira el
+    componente del <code>world</code> para no dejar efectos acumulados:
+</p>
+<pre><code class="language-plaintext">  @override
+  void update(double dt) {
+    super.update(dt);
+    _elapsed += dt;
+    if (_elapsed &gt;= lifetime) {
+      removeFromParent();
+    }
+  }</code></pre>
+<p>
+    <code>render(canvas)</code> calcula <code>t = _elapsed / lifetime</code> y <code>fade = 1 - t</code>. Primero
+    dibuja una onda elíptica que se ensancha sobre la superficie y después las motas: cada una se aleja del centro
+    (<code>x</code>), describe un arco corto hacia arriba (<code>y</code> negativo porque en este juego
+    <code>+Y</code> es hacia abajo, usando <code>math.sin(math.pi * t)</code>) y crece un poco antes de apagarse:
+</p>
+<pre><code class="language-plaintext">  @override
+  void render(Canvas canvas) {
+    super.render(canvas);
+
+    final t = (_elapsed / lifetime).clamp(0.0, 1.0);
+    final fade = 1.0 - t;
+
+    // Onda que se ensancha sobre el suelo justo al recibir el impacto.
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset.zero,
+        width: (2.4 + t * 4.0) * intensity,
+        height: (0.35 + t * 0.5) * intensity,
+      ),
+      Paint()
+        ..color = const Color(0xFFF5E8D0).withValues(alpha: fade * 0.22),
+    );
+
+    // Cada mota se separa del centro, sube un poco y se desvanece.
+    final dustPaint = Paint()
+      ..color = const Color(0xFFE6D2B5).withValues(alpha: fade * 0.42);
+    for (final puff in _puffs) {
+      final x = puff.dirX * puff.speedX * intensity * t;
+      // En este juego +Y es hacia abajo, por eso el arco usa Y negativo.
+      final y = -puff.rise * intensity * math.sin(math.pi * t);
+      final radius = puff.radius * intensity * (1.0 + t * 1.1);
+      canvas.drawCircle(Offset(x, y), radius, dustPaint);
+    }
+  }</code></pre>
+<p>
+    <code>_DustPuff</code> es una clase privada que solo agrupa los cuatro números de cada mota:
+</p>
+<pre><code class="language-plaintext">/// Datos de una mota individual de polvo.
+class _DustPuff {
+  _DustPuff({
+    required this.dirX,
+    required this.speedX,
+    required this.rise,
+    required this.radius,
+  });
+
+  final double dirX;
+  final double speedX;
+  final double rise;
+  final double radius;
+}</code></pre>
+
+<h2>
+    3. Conexión en <code>lib/components/player.dart</code>
+</h2>
+<p>
+    Primero se importan los dos componentes nuevos:
+</p>
+<pre><code class="language-plaintext">import &#x27;package:dino02/components/ground.dart&#x27;;
+import &#x27;package:dino02/components/ground_shadow.dart&#x27;;
+import &#x27;package:dino02/components/jump_raycast_effect.dart&#x27;;
+import &#x27;package:dino02/components/landing_dust.dart&#x27;;</code></pre>
+<p>
+    Luego aparecen las variables que gobiernan el efecto. <code>_bodyHalfHeight = 2.5</code> es la mitad de la
+    altura del cuerpo físico (<code>Polygon.box(3, 5)</code>): distancia desde el centro hasta los pies, necesaria
+    tanto para colocar la sombra en el suelo como para medir la altura sobre la plataforma.
+    <code>_landingDustMinVy = 8.0</code> filtra los aterrizajes suaves. <code>_shadow</code> es la única sombra de
+    toda la partida; <code>_wasOnGround</code> y <code>_lastAirVy</code> sirven para detectar el instante exacto
+    del aterrizaje y saber con qué fuerza se cayó:
+</p>
+<pre><code class="language-plaintext">  //*** retroalimentación visual: sombra proyectada y polvo al aterrizar
+  // Mitad de la altura del cuerpo (Polygon.box(3, 5)): distancia del centro a los pies.
+  static const double _bodyHalfHeight = 2.5;
+  // Caída mínima (m/s) para que el aterrizaje levante polvo.
+  static const double _landingDustMinVy = 8.0;
+  // Sombra única que sigue al jugador durante toda la partida.
+  GroundShadowEffect? _shadow;
+  // Estado del frame anterior y última velocidad de caída en el aire.
+  bool _wasOnGround = false;
+  double _lastAirVy = 0;</code></pre>
+<p>
+    En <code>onLoad()</code> se crea la sombra y se añade al <code>world</code> ya situada bajo los pies, con
+    <code>setGrounded()</code>, para que desde el primer frame aparezca en su sitio. El <code>await super.onLoad()</code>
+    va <strong>primero</strong> porque <code>BodyComponent.onLoad()</code> es el que crea <code>body</code> y asigna
+    <code>world</code>: leer <code>body.position</code> antes daría un <code>LateInitializationError</code>:
+</p>
+<pre><code class="language-plaintext">  @override
+  Future&lt;void&gt; onLoad() async {
+    // BodyComponent.onLoad() es el que crea `body` y asigna `world`, así que
+    // hay que esperarlo antes de leer la posición del jugador.
+    await super.onLoad();
+    // renderBody = false;
+    renderBody = DebugConfig.showHitboxes;
+    playerComponent = PlayerComponent();
+    add(playerComponent);
+    // La sombra se agrega al world (coordenadas en metros) y arranca en el suelo
+    // bajo los pies del jugador, con prioridad negativa para ir detrás del sprite.
+    _shadow = GroundShadowEffect()
+      ..setGrounded(body.position.x, body.position.y + _bodyHalfHeight);
+    world.add(_shadow!);
+  }</code></pre>
+<p>
+    Dentro de <code>_updateJumpRaycast()</code>, justo después de calcular <code>hit</code> y <code>end</code>, se
+    actualiza la sombra con el resultado del rayo. La altura de los pies es
+    <code>end.y - origin.y - _bodyHalfHeight</code> (limitada a <code>maxDistance</code> para no dar valores
+    negativos ni mayores que el alcance del haz). Si el rayo no chocó, <code>_shadow.hide()</code> la apaga:
+</p>
+<pre><code class="language-plaintext">    // La sombra usa el punto de impacto y la altura de los pies sobre el suelo.
+    // Si el rayo no encontró plataforma, se apaga suavemente en vez de flotar.
+    if (hit != null) {
+      final heightAboveGround =
+          (end.y - origin.y - _bodyHalfHeight).clamp(0.0, maxDistance);
+      _shadow?.setFromRaycast(end, heightAboveGround);
+    } else {
+      _shadow?.hide();
+    }</code></pre>
+<p>
+    La detección del aterrizaje va al final de la fase 3 de <code>update(dt)</code>, antes de que la fase 4
+    desvanezca el rayo, para poder reutilizar su <code>hitPoint</code>. Mientras no hay suelo se guarda la
+    velocidad vertical (<code>_lastAirVy</code>, positiva al caer). En el frame en que <code>_groundSensor.onGround</code>
+    pasa a verdadero, si además antes no estaba en suelo y la caída superó <code>_landingDustMinVy</code>, se llama
+    a <code>_spawnLandingDust()</code>. Al final se actualiza <code>_wasOnGround</code>:
+</p>
+<pre><code class="language-plaintext">    //*** Aterrizaje: guardamos la velocidad de caída mientras estamos en el
+    // aire y, en el frame en que pasamos a suelo, soltamos polvo si la caída
+    // fue fuerte. Se hace antes del fundido del rayo para usar su hitPoint.
+    if (!_groundSensor.onGround) {
+      _lastAirVy = body.linearVelocity.y;
+    } else if (!_wasOnGround &amp;&amp; _lastAirVy &gt;= _landingDustMinVy) {
+      _spawnLandingDust();
+    }
+    _wasOnGround = _groundSensor.onGround;</code></pre>
+<p>
+    La fase 4 mantiene el raycast intacto y añade dos cosas: <code>_shadow?.pulse()</code> junto al pulso cada
+    <code>0.2 s</code>, y <code>_shadow?.setGrounded(...)</code> cuando el jugador está apoyado. Al aterrizar el
+    haz sigue desvaneciéndose con <code>fadeOut()</code>, pero la sombra no desaparece: pasa a la versión compacta
+    bajo los pies:
+</p>
+<pre><code class="language-plaintext">    //*** 4. Raycast en tiempo real: se recalcula cada frame para que el haz
+    // siga al jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo).
+    if (!_groundSensor.onGround) {
+      _updateJumpRaycast();
+      _raycastPulseTimer += dt;
+      if (_raycastPulseTimer &gt;= _raycastPulseInterval) {
+        _raycastPulseTimer -= _raycastPulseInterval;
+        _jumpRaycast?.pulse();
+        _shadow?.pulse();
+      }
+    } else {
+      // En suelo la sombra queda pegada a los pies, compacta y oscura.
+      _shadow?.setGrounded(body.position.x, body.position.y + _bodyHalfHeight);
+      if (_jumpRaycast != null) {
+        // Al aterrizar el haz se desvanece en vez de cortarse de golpe.
+        _jumpRaycast!.fadeOut();
+        _jumpRaycast = null;
+        _raycastPulseTimer = 0;
+      }
+    }</code></pre>
+<p>
+    <code>_spawnLandingDust()</code> elige el punto de impacto del último rayo (o, si no hubiera rayo activo, los
+    pies del cuerpo) y calcula la intensidad a partir de <code>_lastAirVy</code>: entre <code>0.6</code> para una
+    caída moderada y <code>1.6</code> para una caída fuerte. Después agrega el efecto al <code>world</code>:
+</p>
+<pre><code class="language-plaintext">  /// Crea el polvo en el punto de aterrizaje: reutiliza el último hit del rayo
+  /// (justo sobre la plataforma) y escala la nube con la velocidad de caída.
+  void _spawnLandingDust() {
+    final point = _jumpRaycast?.hitPoint?.clone() ??
+        Vector2(body.position.x, body.position.y + _bodyHalfHeight);
+    final intensity = (_lastAirVy / 25.0).clamp(0.6, 1.6);
+    world.add(LandingDustEffect(point, intensity: intensity));
+  }</code></pre>
+<p>
+    Por último, <code>onRemove()</code> retira también la sombra si el jugador sale del mundo, para no dejar una
+    elipse huérfana al reiniciar. El polvo no hace falta retirarlo: cada instancia se borra sola al terminar:
+</p>
+<pre><code class="language-plaintext">  @override
+  void onRemove() {
+    // Si el jugador sale del mundo, el haz y la sombra también deben desaparecer.
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    _shadow?.removeFromParent();
+    _shadow = null;
+    // Limpiamos el estado de teclado para no dejar teclas &quot;pegadas&quot; al reiniciar.
+    _keysPressed.clear();
+    super.onRemove();
+  }</code></pre>
+
+<h2>
+    Cómo ajustarlo rápido
+</h2>
+<ul>
+    <li>
+        <strong>Sombra más grande o más marcada</strong>: subir <code>baseWidth</code>, <code>baseHeight</code> o
+        <code>maxOpacity</code> en <code>GroundShadowEffect</code>.
+    </li>
+    <li>
+        <strong>Que se extinga antes al subir</strong>: bajar <code>maxHeight</code> (por ejemplo a
+        <code>12.0</code>) o subir el factor <code>0.65</code> de <code>_targetScale</code>.
+    </li>
+    <li>
+        <strong>Más o menos polvo</strong>: cambiar <code>_landingDustMinVy</code> en <code>PlayerBody</code>
+        (más alto = solo caídas más fuertes) o <code>lifetime</code> y <code>intensity</code> en
+        <code>LandingDustEffect</code>.
+    </li>
+    <li>
+        <strong>Suavizado de la sombra</strong>: <code>_smoothing = 18.0</code>; valores más altos la hacen más
+        rápida y valores más bajos más flotante.
+    </li>
+</ul>
+
+<h2>
+    Qué se mantuvo igual
+</h2>
+<p>
+    El haz del raycast, sus ecos y el anillo de impacto siguen funcionando como antes; la sombra y el polvo se
+    apoyan en esa información sin sustituirla. Tampoco cambiaron el movimiento horizontal, el salto, el dash, los
+    contactos ni las colisiones: los dos archivos nuevos solo dibujan en el <code>world</code>.
+</p>
