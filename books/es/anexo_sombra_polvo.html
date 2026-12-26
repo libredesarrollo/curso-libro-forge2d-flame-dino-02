@@ -38,23 +38,34 @@
 /// se actualiza con la distancia entre el jugador y el impacto del rayo: cuanto
 /// más alto está el personaje, más pequeña y más tenue se vuelve la sombra.
 /// [priority] negativo la coloca detrás del sprite para no taparle los pies.
+///
+/// El mapa tiene el fondo negro, así que una sombra negra pura sería invisible
+/// sobre el vacío: además del núcleo oscuro se dibuja un halo y un borde cian
+/// (el mismo color del rayo) que la hacen legible tanto sobre negro como sobre
+/// las plataformas marrones.
 class GroundShadowEffect extends PositionComponent {
   GroundShadowEffect({
     this.baseWidth = 4.6,
     this.baseHeight = 1.2,
     this.maxHeight = 18.0,
-    this.maxOpacity = 0.38,
-    this.minOpacity = 0.06,
+    this.maxOpacity = 0.55,
+    this.minOpacity = 0.14,
+    this.shadowColor = const Color(0xFF05070C),
+    this.rimColor = const Color(0xFF4DF3FF),
   }) : super(
           position: Vector2.zero(),
           anchor: Anchor.center,
           priority: -10,
         );</code></pre>
 <p>
-    Los parámetros del constructor permiten afinar el efecto sin tocar la lógica: <code>baseWidth</code> y
-    <code>baseHeight</code> son el tamaño de la sombra apoyada (en metros), <code>maxHeight</code> es la altura a
-    la que se alcanza el mínimo, y <code>maxOpacity</code> / <code>minOpacity</code> acotan la transparencia. El
-    resto son variables de estado para suavizar los cambios y sincronizar el destello con el pulso del rayo:
+    <strong>¿Por qué no es negra pura?</strong> El mapa tiene casi todo el fondo en negro (los tiles vacíos son
+    <code>0</code>) y las plataformas son marrones. Una sombra negra sobre ese fondo negro simplemente no se ve:
+    por eso el efecto combina un <strong>núcleo oscuro</strong> (<code>shadowColor</code>, que oscurece las
+    plataformas) con un <strong>halo y borde cian</strong> (<code>rimColor = 0xFF4DF3FF</code>, el mismo color del
+    raycast) que la hace legible sobre el vacío. Los demás parámetros permiten afinar sin tocar la lógica:
+    <code>baseWidth</code> y <code>baseHeight</code> son el tamaño apoyado (en metros), <code>maxHeight</code> la
+    altura a la que se alcanza el mínimo, y <code>maxOpacity</code> / <code>minOpacity</code> acotan la opacidad del
+    núcleo. El resto son variables de estado para suavizar los cambios y sincronizar el destello:
 </p>
 <pre><code class="language-plaintext">  /// Tamaño de la sombra cuando el jugador está apoyado (en metros).
   final double baseWidth;
@@ -66,6 +77,12 @@ class GroundShadowEffect extends PositionComponent {
   /// Opacidad en el suelo y en lo más alto, respectivamente.
   final double maxOpacity;
   final double minOpacity;
+
+  /// Color del núcleo oscuro (oscurece las plataformas claras).
+  final Color shadowColor;
+
+  /// Color del halo y el borde que permiten ver la sombra sobre el fondo negro.
+  final Color rimColor;
 
   /// Qué tan rápido se suavizan cambios de posición, tamaño y opacidad.
   static const double _smoothing = 18.0;
@@ -144,24 +161,50 @@ class GroundShadowEffect extends PositionComponent {
     _pulseGlow = (_pulseGlow - dt / _pulseDuration).clamp(0.0, 1.0);
   }</code></pre>
 <p>
-    <code>render(canvas)</code> dibuja una única elipse con <code>drawOval</code>, centrada en el origen del
-    componente (<code>Offset.zero</code>, porque el <code>anchor</code> es <code>Anchor.center</code>). El
-    destello del pulso suma como máximo <code>0.08</code> de opacidad; si el total es casi cero ni se dibuja:
+    <code>render(canvas)</code> dibuja tres capas concéntricas con <code>drawOval</code>, centradas en el origen
+    del componente (<code>Offset.zero</code>, porque el <code>anchor</code> es <code>Anchor.center</code>): el halo
+    cian ampliado (<code>rect.inflate(0.25)</code>, opacidad <code>alpha * 0.18</code>), el núcleo oscuro y un
+    borde cian de <code>0.12 m</code> de grosor con un mínimo de opacidad (<code>+ 0.12</code>) para que siga
+    distinguiéndose sobre el fondo negro incluso cuando el personaje está alto. El pulso del raycast añade hasta
+    <code>0.10</code> al <code>alpha</code> y <code>0.15</code> al borde; si la opacidad total es casi cero (tras
+    <code>hide()</code>) no se dibuja nada:
 </p>
 <pre><code class="language-plaintext">  @override
   void render(Canvas canvas) {
     super.render(canvas);
 
-    final alpha = (_currentOpacity + _pulseGlow * 0.08).clamp(0.0, 1.0);
+    final alpha = (_currentOpacity + _pulseGlow * 0.10).clamp(0.0, 1.0);
     if (alpha &lt;= 0.01) return;
 
+    final rect = Rect.fromCenter(
+      center: Offset.zero,
+      width: baseWidth * _currentScale,
+      height: baseHeight * _currentScale,
+    );
+
+    // Halo cian muy tenue detrás de la sombra: sobre fondo negro es lo que
+    // permite distinguirla, y sobre el suelo marrón refuerza el punto de caída.
     canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset.zero,
-        width: baseWidth * _currentScale,
-        height: baseHeight * _currentScale,
-      ),
-      Paint()..color = const Color(0xFF000000).withValues(alpha: alpha),
+      rect.inflate(0.25),
+      Paint()..color = rimColor.withValues(alpha: alpha * 0.18),
+    );
+
+    // Núcleo oscuro: la sombra propiamente dicha.
+    canvas.drawOval(
+      rect,
+      Paint()..color = shadowColor.withValues(alpha: alpha),
+    );
+
+    // Borde fino ligado al pulso del raycast, con un mínimo visible para que la
+    // sombra no desaparezca del todo al estar alta sobre el vacío negro.
+    canvas.drawOval(
+      rect,
+      Paint()
+        ..color = rimColor.withValues(
+          alpha: (alpha * 0.55 + 0.12 + _pulseGlow * 0.15).clamp(0.0, 0.9),
+        )
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.12,
     );
   }
 }</code></pre>
@@ -438,8 +481,10 @@ import &#x27;package:dino02/components/landing_dust.dart&#x27;;</code></pre>
 </h2>
 <ul>
     <li>
-        <strong>Sombra más grande o más marcada</strong>: subir <code>baseWidth</code>, <code>baseHeight</code> o
-        <code>maxOpacity</code> en <code>GroundShadowEffect</code>.
+        <strong>Sombra más grande o más marcada</strong>: subir <code>baseWidth</code>, <code>baseHeight</code>,
+        <code>maxOpacity</code> o el <code>0.12</code> mínimo del borde cian en <code>GroundShadowEffect</code>. Si
+        prefieres otro color de contorno, cambia <code>rimColor</code>; para un núcleo más o menos oscuro,
+        <code>shadowColor</code>.
     </li>
     <li>
         <strong>Que se extinga antes al subir</strong>: bajar <code>maxHeight</code> (por ejemplo a

@@ -8,13 +8,20 @@ import 'package:flame/components.dart';
 /// se actualiza con la distancia entre el jugador y el impacto del rayo: cuanto
 /// más alto está el personaje, más pequeña y más tenue se vuelve la sombra.
 /// [priority] negativo la coloca detrás del sprite para no taparle los pies.
+///
+/// El mapa tiene el fondo negro, así que una sombra negra pura sería invisible
+/// sobre el vacío: además del núcleo oscuro se dibuja un halo y un borde cian
+/// (el mismo color del rayo) que la hacen legible tanto sobre negro como sobre
+/// las plataformas marrones.
 class GroundShadowEffect extends PositionComponent {
   GroundShadowEffect({
     this.baseWidth = 4.6,
     this.baseHeight = 1.2,
     this.maxHeight = 18.0,
-    this.maxOpacity = 0.38,
-    this.minOpacity = 0.06,
+    this.maxOpacity = 0.55,
+    this.minOpacity = 0.14,
+    this.shadowColor = const Color(0xFF05070C),
+    this.rimColor = const Color(0xFF4DF3FF),
   }) : super(
           position: Vector2.zero(),
           anchor: Anchor.center,
@@ -31,6 +38,12 @@ class GroundShadowEffect extends PositionComponent {
   /// Opacidad en el suelo y en lo más alto, respectivamente.
   final double maxOpacity;
   final double minOpacity;
+
+  /// Color del núcleo oscuro (oscurece las plataformas claras).
+  final Color shadowColor;
+
+  /// Color del halo y el borde que permiten ver la sombra sobre el fondo negro.
+  final Color rimColor;
 
   /// Qué tan rápido se suavizan cambios de posición, tamaño y opacidad.
   static const double _smoothing = 18.0;
@@ -97,16 +110,38 @@ class GroundShadowEffect extends PositionComponent {
   void render(Canvas canvas) {
     super.render(canvas);
 
-    final alpha = (_currentOpacity + _pulseGlow * 0.08).clamp(0.0, 1.0);
+    final alpha = (_currentOpacity + _pulseGlow * 0.10).clamp(0.0, 1.0);
     if (alpha <= 0.01) return;
 
+    final rect = Rect.fromCenter(
+      center: Offset.zero,
+      width: baseWidth * _currentScale,
+      height: baseHeight * _currentScale,
+    );
+
+    // Halo cian muy tenue detrás de la sombra: sobre fondo negro es lo que
+    // permite distinguirla, y sobre el suelo marrón refuerza el punto de caída.
     canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset.zero,
-        width: baseWidth * _currentScale,
-        height: baseHeight * _currentScale,
-      ),
-      Paint()..color = const Color(0xFF000000).withValues(alpha: alpha),
+      rect.inflate(0.25),
+      Paint()..color = rimColor.withValues(alpha: alpha * 0.18),
+    );
+
+    // Núcleo oscuro: la sombra propiamente dicha.
+    canvas.drawOval(
+      rect,
+      Paint()..color = shadowColor.withValues(alpha: alpha),
+    );
+
+    // Borde fino ligado al pulso del raycast, con un mínimo visible para que la
+    // sombra no desaparezca del todo al estar alta sobre el vacío negro.
+    canvas.drawOval(
+      rect,
+      Paint()
+        ..color = rimColor.withValues(
+          alpha: (alpha * 0.55 + 0.12 + _pulseGlow * 0.15).clamp(0.0, 0.9),
+        )
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.12,
     );
   }
 }
