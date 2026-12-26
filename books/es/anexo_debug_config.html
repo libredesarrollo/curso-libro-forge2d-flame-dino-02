@@ -1,0 +1,202 @@
+<h1>
+    Anexo: Modo debug con <code>DebugConfig</code>
+</h1>
+<p>
+    Este capítulo documenta una mejora pequeña pero práctica: centralizar las ayudas de depuración en
+    <code>lib/debug_config.dart</code> para activarlas o desactivarlas desde un solo lugar, sin tocar la lógica del
+    juego. Antes había que comentar <code>print</code>, cambiar <code>renderBody</code> o quitar efectos a mano; ahora
+    cada ayuda responde a un flag.
+</p>
+
+<h2>
+    1. La configuración: <code>lib/debug_config.dart</code>
+</h2>
+<p>
+    <code>DebugConfig</code> es una clase simple con campos <code>static bool</code>. No guarda estado del juego ni
+    depende de Flame: es solo un punto único de configuración que el resto del código lee.
+</p>
+<pre><code class="language-plaintext">/// Flags centrales de depuración para activar/desactivar ayudas visuales y logs
+/// sin tener que editar la lógica del juego.
+class DebugConfig {
+  /// Dibuja los hitboxes/cuerpos físicos de los componentes.
+  static bool showHitboxes = true;
+
+  /// Muestra logs de depuración (por ejemplo, los hits del raycast).
+  static bool showLogs = false;
+
+  /// Muestra el rayo visual del salto y su punto de impacto.
+  static bool showRaycast = true;
+
+  /// Muestra el contador de FPS en pantalla.
+  static bool showFps = false;
+}</code></pre>
+<p>
+    Cada flag controla una ayuda concreta:
+</p>
+<ul>
+    <li><code>showHitboxes</code>: dibuja los cuerpos/hitboxes físicos (útil para ver colisiones y sensores).</li>
+    <li><code>showLogs</code>: imprime en consola los candidatos que atraviesa el raycast hacia abajo.</li>
+    <li><code>showRaycast</code>: muestra el haz visual del salto y sus pulsos.</li>
+    <li><code>showFps</code>: muestra el contador de FPS en pantalla.</li>
+</ul>
+<p>
+    Los valores por defecto conservan el comportamiento visual previo (hitboxes y rayo visibles) y dejan apagado lo
+    ruidoso o innecesario en una partida normal (logs y FPS).
+</p>
+
+<h2>
+    2. Hitboxes del jugador: <code>lib/components/player.dart</code>
+</h2>
+<p>
+    El cuerpo físico del jugador es un <code>BodyComponent</code> de Forge2D. Su propiedad <code>renderBody</code>
+    decide si el motor dibuja la forma del cuerpo; en <code>onLoad()</code> se toma directamente del flag, después de
+    que <code>super.onLoad()</code> haya creado el <code>body</code>:
+</p>
+<pre><code class="language-plaintext">    // renderBody = false;
+    // El hitbox del cuerpo físico se muestra u oculta desde DebugConfig.
+    renderBody = DebugConfig.showHitboxes;</code></pre>
+<p>
+    Así, para depurar colisiones basta con poner <code>showHitboxes = true</code> (o <code>false</code> para ocultarlo)
+    sin comentar líneas dentro del jugador.
+</p>
+
+<h2>
+    3. Logs del raycast: <code>lib/components/player.dart</code>
+</h2>
+<p>
+    Durante el salto se lanza un raycast hacia abajo para ubicar el suelo. El bloque de abajo usa
+    <code>world.castRayAll</code> solo con fines de depuración: recorre <em>todos</em> los candidatos que cruza el rayo
+    y los imprime. Como esto ocurre mientras el personaje está en el aire, se protege con
+    <code>DebugConfig.showLogs</code> para que no ensucie la consola ni añada trabajo extra cuando no se necesita:
+</p>
+<pre><code class="language-plaintext">    // Log de depuración opcional: se activa con DebugConfig.showLogs para ver
+    // a qué cuerpo golpeó cada candidato (userData es PlayerBody o GroundBody).
+    if (DebugConfig.showLogs) {
+      for (final candidate in world.castRayAll(origin, translation)) {
+        final hitBody = candidate.shape.body;
+        final owner = hitBody.userData;
+        print(&#x27;&#x27;
+            &#x27;owner=${owner?.runtimeType}, &#x27;
+            &#x27;name=${hitBody.name}, &#x27;
+            &#x27;shape=${candidate.shape.type}, &#x27;
+            &#x27;point=${candidate.point}, &#x27;
+            &#x27;normal=${candidate.normal}, &#x27;
+            &#x27;fraction=${candidate.fraction}, &#x27;
+            &#x27;distancia=${candidate.fraction * maxDistance}, &#x27;
+            &#x27;bodyPos=${hitBody.position}&#x27;);
+      }
+    }</code></pre>
+<p>
+    Nótese que el raycast real que decide el punto de impacto (<code>world.castRay</code>, más arriba en el mismo
+    método) sigue ejecutándose siempre: la sombra y el aterrizaje dependen de ese resultado. Lo que se condiciona aquí
+    es únicamente el log detallado de candidatos.
+</p>
+
+<h2>
+    4. Rayo visual y pulso: <code>lib/components/player.dart</code>
+</h2>
+<p>
+    Cada <code>_raycastPulseInterval</code> (0.2 s) el efecto del rayo emite un pulso. El pulso visual del rayo se
+    ejecuta solo si <code>showRaycast</code> está activo; el pulso de la sombra se mantiene aparte porque la sombra es
+    una ayuda de lectura propia, no el rayo de debug:
+</p>
+<pre><code class="language-plaintext">    //*** 4. Raycast en tiempo real: se recalcula cada frame para que el haz
+    // siga al jugador, y cada 0.2 s se emite un pulso (eco tenue + anillo).
+    if (!_groundSensor.onGround) {
+      _updateJumpRaycast();
+      _raycastPulseTimer += dt;
+      if (_raycastPulseTimer &gt;= _raycastPulseInterval) {
+        _raycastPulseTimer -= _raycastPulseInterval;
+        if (DebugConfig.showRaycast) {
+          _jumpRaycast?.pulse();
+        }
+        _shadow?.pulse();
+      }
+    } else {
+      // En suelo la sombra queda pegada a los pies, compacta y oscura.
+      _shadow?.setGrounded(body.position.x, body.position.y + _bodyHalfHeight);
+      if (_jumpRaycast != null) {
+        // Al aterrizar el haz se desvanece en vez de cortarse de golpe.
+        _jumpRaycast!.fadeOut();
+        _jumpRaycast = null;
+        _raycastPulseTimer = 0;
+      }
+    }</code></pre>
+<p>
+    La creación y actualización del componente visual <code>JumpRaycastEffect</code> también queda detrás del flag.
+    El método calcula primero el <code>hit</code> y el <code>end</code>, actualiza la sombra con ese resultado y solo
+    después decide si dibuja el haz. Si el flag está apagado y había un haz anterior, lo desvanece con
+    <code>fadeOut()</code> y limpia la referencia:
+</p>
+<pre><code class="language-plaintext">    // El haz visual solo se crea/actualiza si el flag de debug lo permite.
+    // El cálculo del rayo y la sombra se mantienen siempre porque alimentan
+    // la retroalimentación de aterrizaje.
+    if (!DebugConfig.showRaycast) {
+      if (_jumpRaycast != null) {
+        _jumpRaycast!.fadeOut();
+        _jumpRaycast = null;
+      }
+      return;
+    }
+
+    final effect = _jumpRaycast;
+    if (effect == null) {
+      // Primer frame del salto: se crea un único componente y pulsa al instante.
+      _jumpRaycast = JumpRaycastEffect(
+        start: origin.clone(),
+        end: end,
+        hitPoint: hit?.point.clone(),
+      )..pulse();
+      world.add(_jumpRaycast!);
+    } else {
+      // Frames siguientes: reutilizamos el mismo componente para que el haz
+      // siga al jugador sin acumular efectos sueltos.
+      effect.setRay(origin.clone(), end, hit?.point.clone());
+    }
+  }</code></pre>
+<p>
+    Esta separación es importante: <code>showRaycast</code> oculta el rayo, pero <strong>no</strong> desactiva el cálculo
+    del raycast ni la sombra proyectada, porque ambos siguen siendo útiles para la retroalimentación del salto y el
+    aterrizaje.
+</p>
+
+<h2>
+    5. Contador de FPS: <code>lib/main.dart</code>
+</h2>
+<p>
+    El juego importa la configuración:
+</p>
+<pre><code class="language-plaintext">import &#x27;package:dino02/debug_config.dart&#x27;;</code></pre>
+<p>
+    Y al cargar (<code>onLoad()</code>) agrega un <code>FpsTextComponent</code> al <code>camera.viewport</code> solo
+    cuando el flag está activo. Se coloca en el viewport (no en el <code>world</code>) para que quede fijo en la
+    pantalla mientras la cámara sigue al jugador:
+</p>
+<pre><code class="language-plaintext">    // Contador de FPS opcional, controlado desde DebugConfig.
+    if (DebugConfig.showFps) {
+      camera.viewport.add(FpsTextComponent(position: Vector2(10, 10)));
+    }</code></pre>
+
+<h2>
+    Cómo usarlo
+</h2>
+<ul>
+    <li>
+        <strong>Ver colisiones</strong>: <code>DebugConfig.showHitboxes = true</code>.
+    </li>
+    <li>
+        <strong>Inspeccionar el raycast</strong>: <code>DebugConfig.showLogs = true</code> para ver los candidatos en
+        consola, o <code>DebugConfig.showRaycast = true</code> para ver el haz.
+    </li>
+    <li>
+        <strong>Medir rendimiento</strong>: <code>DebugConfig.showFps = true</code>.
+    </li>
+    <li>
+        <strong>Partida limpia</strong>: dejar <code>showLogs</code> y <code>showFps</code> en <code>false</code>, y
+        ajustar hitboxes/rayo según lo que quieras mostrar.
+    </li>
+</ul>
+<p>
+    Como son campos <code>static</code>, el cambio se hace en un solo archivo y no requiere pasar parámetros por
+    constructores ni modificar la lógica de movimiento, física o efectos.
+</p>
