@@ -471,6 +471,9 @@ class PlayerComponent extends Character {
       case MovementType.fall:
         animation = jumpAnimation;
         break;
+      case MovementType.dead:
+        animation = deadAnimation;
+        break;
     }
   }
 

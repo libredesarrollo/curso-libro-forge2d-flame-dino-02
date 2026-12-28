@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dino02/components/character.dart';
+import 'package:dino02/components/game_over_overlay.dart';
 import 'package:dino02/components/ground.dart';
 import 'package:dino02/components/player.dart';
 import 'package:dino02/debug_config.dart';
@@ -12,10 +13,20 @@ import 'package:flame_tiled/flame_tiled.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  runApp(GameWidget(game: MyGame()));
+  runApp(GameWidget(
+    game: MyGame(),
+    overlayBuilderMap: MyGame.overlayBuilderMap,
+  ));
 }
 
 class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
+  /// Nombre del overlay de Game Over y constructor del widget asociado.
+  static const gameOverOverlay = 'gameOver';
+  static final Map<String, OverlayWidgetBuilder<MyGame>> overlayBuilderMap = {
+    gameOverOverlay: (context, game) =>
+        GameOverOverlay(onRestart: game.restartGame),
+  };
+
   late PlayerBody _playerBody;
 
   MyGame() : super(gravity: Vector2(0, 40), metersToPixels: 10);
@@ -26,6 +37,8 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
     camera.viewfinder.anchor = Anchor.topLeft;
     // camera.viewfinder.anchor = const Anchor(.2, .2);
     _playerBody = PlayerBody();
+    _playerBody.onDeath = () => overlays.add(gameOverOverlay);
+    _playerBody.onRestart = restartGame;
 
     world.add(_playerBody);
 
@@ -68,6 +81,13 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
     // //   }
     // //   return true;
     // // };
+  }
+
+  /// Reinicia la partida sin recargar el mapa: devuelve al jugador al inicio,
+  /// restaura su estado y cierra el overlay de Game Over.
+  void restartGame() {
+    _playerBody.reset();
+    overlays.remove(gameOverOverlay);
   }
 
   _tile() async {

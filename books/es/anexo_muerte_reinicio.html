@@ -1,0 +1,338 @@
+<h1>
+    Anexo: Muerte y reinicio
+</h1>
+<p>
+    Este capítulo documenta cómo se usa <code>deadAnimation</code> (que ya estaba cargada pero nunca se
+    reproducía) para dar al juego un estado de muerte, una pantalla de <em>Game Over</em> y un reinicio limpio.
+    No se tocaron <code>GroundBody</code> ni <code>customFilterCallback</code>: la muerte se detecta por posición
+    y el reinicio devuelve al jugador al inicio sin recrear el mapa ni los cuerpos físicos.
+</p>
+
+<h2>
+    1. Un nuevo estado y animaciones seguras: <code>lib/components/character.dart</code>
+</h2>
+<p>
+    Hasta ahora <code>MovementType</code> solo describía formas de moverse. Se agregó <code>dead</code> como estado
+    terminal para que el jugador deje de aceptar controles y la animación de muerte no sea sobrescrita por
+    <code>_updateAnimation()</code>:
+</p>
+<pre><code class="language-plaintext">enum MovementType {
+  walkingright,
+  walkingleft,
+  runright,
+  runleft,
+  idle,
+  jump,
+  fall,
+  // Estado terminal: se reproduce deadAnimation y se bloquea el control.
+  dead
+}</code></pre>
+<p>
+    Las cinco animaciones pasaron de <code>late</code> a nullable. <code>onLoad()</code> carga la hoja de sprites de
+    forma asíncrona, y con <code>late</code> cualquier llamada a <code>die()</code> antes de terminar esa carga
+    lanzaba <code>LateInitializationError</code>. Ahora el campo puede ser <code>null</code> durante ese instante y
+    <code>playDead()</code> simplemente no asigna ninguna animación hasta que exista:
+</p>
+<pre><code class="language-plaintext">  // Nullable hasta que onLoad() carga la hoja de sprites: así die() puede
+  // ejecutarse incluso si la carga aún no terminó.
+  SpriteAnimation? deadAnimation,
+      idleAnimation,
+      jumpAnimation,
+      runAnimation,
+      walkAnimation;</code></pre>
+
+<h2>
+    2. Reproducir <code>deadAnimation</code>: <code>lib/components/player.dart</code>
+</h2>
+<p>
+    En <code>PlayerComponent.setMode()</code> se añade el caso <code>dead</code> para mantener el <code>switch</code>
+    exhaustivo (Dart exige cubrir todos los valores del enum):
+</p>
+<pre><code class="language-plaintext">      case MovementType.dead:
+        animation = deadAnimation;
+        break;
+    }
+  }</code></pre>
+<p>
+    <code>playDead()</code> marca el estado del componente y asigna <code>deadAnimation</code>. Al cambiar la
+    propiedad <code>animation</code>, Flame crea un <em>ticker</em> nuevo, que arranca en el primer fotograma; como
+    la animación se creó con <code>loop: false</code>, al terminar se queda en el último fotograma:
+</p>
+<pre><code class="language-plaintext">  /// Reproduce la animación de muerte desde el primer frame. Al asignar
+  /// `animation`, Flame crea un ticker nuevo; como `deadAnimation` no hace loop,
+  /// se queda en el último fotograma al terminar.
+  void playDead() {
+    movementType = MovementType.dead;
+    animation = deadAnimation;
+  }</code></pre>
+<p>
+    Por eso <code>syncAnimationSpeed()</code> ahora comprueba primero que <code>animation != null</code>: antes de
+    cargar la hoja no hay velocidad que ajustar:
+</p>
+<pre><code class="language-plaintext">  void syncAnimationSpeed(double speedX, double walkSpeed, double runSpeed) {
+    if (animation == null) return;
+    if (animation != walkAnimation &amp;&amp; animation != runAnimation) return;
+    final base = animation == runAnimation ? runSpeed : walkSpeed;
+    final factor = (speedX / base).clamp(0.35, 1.6);
+    animation!.stepTime = 0.08 / factor;
+  }</code></pre>
+
+<h2>
+    3. Estado de muerte en <code>PlayerBody</code>
+</h2>
+<p>
+    Las nuevas variables definen la posición de aparición, el límite inferior del mapa (70 tiles × 32 px × 0.1 =
+    224 m, más un margen), la última posición apoyada y los dos callbacks que conectan con el juego:
+</p>
+<pre><code class="language-plaintext">  //*** muerte y reinicio
+  // Posición inicial (coincide con createBody()) y límite inferior del mapa
+  // (70 tiles * 32 px * 0.1 = 224 m, más un margen) para detectar caídas.
+  static const double _spawnX = 15.0;
+  static const double _spawnY = 15.0;
+  final Vector2 _spawnPosition = Vector2(_spawnX, _spawnY);
+  static const double _deathY = 240.0;
+  // Última posición apoyada: si el jugador cae al vacío, la animación de
+  // muerte se reproduce aquí para que siga siendo visible en pantalla.
+  final Vector2 _lastGroundedPosition = Vector2(_spawnX, _spawnY);
+  // Indica si el jugador está muerto; bloquea teclado y física del jugador.
+  bool isDead = false;
+  // Avisos al juego para mostrar el Game Over y para reiniciar la partida.
+  void Function()? onDeath;
+  void Function()? onRestart;</code></pre>
+<p>
+    <code>_lastGroundedPosition</code> resuelve un problema de cámara: como <code>camera.follow(_playerBody)</code>
+    sigue al cuerpo, si el jugador cae fuera del mapa y se congela abajo, la cámara mostraría solo negro. Al morir
+    por caída se devuelve el cuerpo a la última posición segura para que la animación de muerte se vea en pantalla.
+</p>
+<p>
+    En <code>onKeyEvent()</code>, cuando <code>isDead</code> es <code>true</code>, el único evento atendido es
+    <code>R</code> (que llama a <code>onRestart</code>). El resto de teclas se descartan antes de tocar
+    <code>_keysPressed</code>, así que no queda ninguna dirección ni salto pendiente:
+</p>
+<pre><code class="language-plaintext">  @override
+  bool onKeyEvent(KeyEvent event, Set&lt;LogicalKeyboardKey&gt; keysPressed) {
+    // Muerto: único control permitido es R para reiniciar; las teclas de juego
+    // se ignoran para no dejar impulsos ni intenciones acumuladas.
+    if (isDead) {
+      if (event is KeyDownEvent &amp;&amp; event.logicalKey == LogicalKeyboardKey.keyR) {
+        onRestart?.call();
+      }
+      return true;
+    }</code></pre>
+
+<h2>
+    4. Detección de la caída en <code>update(dt)</code>
+</h2>
+<p>
+    Al principio de <code>update(dt)</code> hay dos salidas tempranas. Si ya está muerto, se anula la velocidad y
+    se llama a <code>super.update(dt)</code> <strong>antes de volver</strong>: ese <code>super.update</code> es el
+    que propaga el <code>dt</code> al hijo <code>playerComponent</code> para que la animación de muerte avance. Si
+    el cuerpo superó <code>_deathY</code>, se llama a <code>die()</code> y también se actualiza el hijo una vez:
+</p>
+<pre><code class="language-plaintext">  @override
+  void update(double dt) {
+    if (isDead) {
+      // Muerto: el cuerpo queda quieto y solo se actualiza el componente hijo
+      // para que la animación de muerte avance hasta su último frame.
+      body.linearVelocity = Vector2.zero();
+      super.update(dt);
+      return;
+    }
+    // Caída por debajo del mapa: dispara la muerte antes de cualquier control.
+    if (body.position.y &gt; _deathY) {
+      die();
+      super.update(dt);
+      return;
+    }</code></pre>
+<p>
+    Y dentro de la rama de suelo del propio <code>update(dt)</code> se guarda la última posición apoyada:
+</p>
+<pre><code class="language-plaintext">      // Guardamos la última posición segura por si luego caemos al vacío.
+      _lastGroundedPosition.setFrom(body.position);</code></pre>
+
+<h2>
+    5. <code>die()</code> y <code>reset()</code>
+</h2>
+<p>
+    <code>die()</code> es idempotente (si ya está muerto no hace nada), limpia teclas y temporizadores, detiene el
+    cuerpo, desvanece el haz, oculta la sombra, reproduce <code>deadAnimation</code> y avisa al juego con
+    <code>onDeath</code>. Si la causa fue la caída al vacío, usa <code>body.setTransform()</code> para volver a la
+    última posición segura: <strong><code>body.position</code> devuelve una copia nueva desde FFI</strong>, así que
+    mutarla con <code>setFrom()</code> no movería el cuerpo:
+</p>
+<pre><code class="language-plaintext">  /// Mata al jugador: congela el cuerpo, reproduce deadAnimation y avisa al
+  /// juego para que muestre el Game Over. Lo llaman la caída fuera del mapa y
+  /// futuros peligros (pinchos, enemigos...).
+  void die() {
+    if (isDead) return;
+    isDead = true;
+    // Limpiamos entradas y temporizadores para que no quede ninguna acción pendiente.
+    _keysPressed.clear();
+    _jumpBufferTimer = 0;
+    _coyoteTimer = 0;
+    _airTime = 0;
+    _dashTimer = 0;
+    _dashCooldownTimer = 0;
+    body.linearVelocity = Vector2.zero();
+
+    // Si la muerte fue por caer al vacío, volvemos a la última posición segura
+    // (un metro por encima) para que la animación se vea en pantalla.
+    // body.position devuelve una copia desde FFI: hay que usar setTransform().
+    if (body.position.y &gt; _deathY) {
+      body.setTransform(
+        Vector2(
+          _lastGroundedPosition.x,
+          _lastGroundedPosition.y - 1,
+        ),
+        Rot.fromAngle(0),
+      );
+    }
+
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    _shadow?.hide();
+    movementType = MovementType.dead;
+    playerComponent.playDead();
+    onDeath?.call();
+  }</code></pre>
+<p>
+    <code>reset()</code> hace el camino inverso sin recargar el mapa: reubica el cuerpo en
+    <code>_spawnPosition</code> (también con <code>setTransform()</code>), a cero la velocidad, reinicia el sensor
+    de suelo, todos los temporizadores y el acumulador de polvo, recoloca la sombra bajo los pies y vuelve a la
+    animación <code>idle</code>:
+</p>
+<pre><code class="language-plaintext">  /// Devuelve al jugador al inicio y restaura su estado para volver a jugar
+  /// sin recargar el mapa ni recrear los cuerpos físicos.
+  void reset() {
+    isDead = false;
+    _keysPressed.clear();
+    _jumpBufferTimer = 0;
+    _coyoteTimer = _coyoteTime;
+    _airTime = 0;
+    _doubleJumpUsed = false;
+    _dashTimer = 0;
+    _dashCooldownTimer = 0;
+    _raycastPulseTimer = 0;
+    _wasOnGround = false;
+    _lastAirVy = 0;
+    _stepDustAccum = 0;
+    _lastGroundedPosition.setFrom(_spawnPosition);
+
+    body.setTransform(_spawnPosition.clone(), Rot.fromAngle(0));
+    body.linearVelocity = Vector2.zero();
+    _groundSensor.reset();
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    _shadow?.setGrounded(
+      _spawnPosition.x,
+      _spawnPosition.y + _bodyHalfHeight,
+    );
+    movementType = MovementType.idle;
+    playerComponent.setMode(MovementType.idle);
+  }</code></pre>
+
+<h2>
+    6. Pantalla de Game Over: <code>lib/components/game_over_overlay.dart</code>
+</h2>
+<p>
+    El overlay cubre la pantalla con un negro semitransparente (<code>0x99000000</code>) para dejar ver la
+    animación de muerte detrás del texto. Se usa un <code>GestureDetector</code> en vez de un botón con foco: si un
+    botón tomara el foco del teclado, la pulsación de <code>R</code> no llegaría a <code>PlayerBody</code>.
+</p>
+<pre><code class="language-plaintext">/// Pantalla de Game Over que se muestra al morir el jugador.
+///
+/// El fondo semitransparente deja ver la animación de muerte del personaje
+/// detrás del texto. Se usa un [GestureDetector] en lugar de un botón con foco
+/// para no robarle el teclado a Flame: así la tecla `R` sigue llegando a
+/// `PlayerBody` y también reinicia la partida.</code></pre>
+<pre><code class="language-plaintext">class GameOverOverlay extends StatelessWidget {
+  const GameOverOverlay({super.key, required this.onRestart});
+
+  /// Acción de reinicio, normalmente `MyGame.restartGame`.
+  final VoidCallback onRestart;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: const Color(0x99000000),
+      alignment: Alignment.center,
+      child: GestureDetector(
+        onTap: onRestart,
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              &#x27;GAME OVER&#x27;,
+              style: TextStyle(
+                color: Color(0xFF4DF3FF),
+                fontSize: 40,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 4,
+              ),
+            ),
+            SizedBox(height: 12),
+            Text(
+              &#x27;Pulsa R o toca la pantalla para reiniciar&#x27;,
+              style: TextStyle(color: Colors.white70, fontSize: 16),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}</code></pre>
+
+<h2>
+    7. Conexión en <code>lib/main.dart</code>
+</h2>
+<p>
+    <code>main()</code> registra el overlay en <code>GameWidget</code> mediante un mapa estático para que el mismo
+    juego pueda construirse también en tests:
+</p>
+<pre><code class="language-plaintext">void main() {
+  runApp(GameWidget(
+    game: MyGame(),
+    overlayBuilderMap: MyGame.overlayBuilderMap,
+  ));
+}</code></pre>
+<pre><code class="language-plaintext">  /// Nombre del overlay de Game Over y constructor del widget asociado.
+  static const gameOverOverlay = &#x27;gameOver&#x27;;
+  static final Map&lt;String, OverlayWidgetBuilder&lt;MyGame&gt;&gt; overlayBuilderMap = {
+    gameOverOverlay: (context, game) =&gt;
+        GameOverOverlay(onRestart: game.restartGame),
+  };</code></pre>
+<p>
+    Al cargar, <code>MyGame</code> conecta los dos callbacks del jugador: morir activa el overlay y reiniciar llama
+    a <code>restartGame()</code>:
+</p>
+<pre><code class="language-plaintext">    _playerBody = PlayerBody();
+    _playerBody.onDeath = () =&gt; overlays.add(gameOverOverlay);
+    _playerBody.onRestart = restartGame;</code></pre>
+<p>
+    <code>restartGame()</code> simplemente llama a <code>_playerBody.reset()</code> y cierra el overlay:
+</p>
+<pre><code class="language-plaintext">  /// Reinicia la partida sin recargar el mapa: devuelve al jugador al inicio,
+  /// restaura su estado y cierra el overlay de Game Over.
+  void restartGame() {
+    _playerBody.reset();
+    overlays.remove(gameOverOverlay);
+  }</code></pre>
+
+<h2>
+    Cómo probarlo y ajustarlo
+</h2>
+<ul>
+    <li>
+        <strong>Caer al vacío</strong>: al bajar de <code>_deathY = 240</code> se reproduce <code>deadAnimation</code>,
+        aparece «GAME OVER» y se puede reiniciar con <code>R</code> o tocando la pantalla.
+    </li>
+    <li>
+        <strong>Muerte por peligro</strong>: futuros pinchos o enemigos solo tienen que llamar a
+        <code>_playerBody.die()</code>; no hace falta duplicar la lógica del overlay ni del reinicio.
+    </li>
+    <li>
+        <strong>Ajustes rápidos</strong>: <code>_deathY</code> cambia el límite de caída, <code>_spawnX</code> /
+        <code>_spawnY</code> el punto de reaparición y <code>stepTime</code> de <code>deadAnimation</code> la
+        duración de la animación.
+    </li>
+</ul>

@@ -39,7 +39,7 @@ void main() {
       game.update(1 / 60);
     }
     expect(player.body.position.y, greaterThan(initialY));
-    expect(player.movementType, MovementType.idle);
+    expect(player.movementType, MovementType.fall);
 
     // Verify contact callbacks fire when a GroundBody is right beneath the player.
     var contacted = false;

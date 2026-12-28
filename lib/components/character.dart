@@ -7,7 +7,9 @@ enum MovementType {
   runleft,
   idle,
   jump,
-  fall
+  fall,
+  // Estado terminal: se reproduce deadAnimation y se bloquea el control.
+  dead
 }
 
 class Character extends SpriteAnimationComponent {
@@ -19,7 +21,9 @@ class Character extends SpriteAnimationComponent {
   bool inGround = false;
   bool right = true;
 
-  late SpriteAnimation deadAnimation,
+  // Nullable hasta que onLoad() carga la hoja de sprites: así die() puede
+  // ejecutarse incluso si la carga aún no terminó.
+  SpriteAnimation? deadAnimation,
       idleAnimation,
       jumpAnimation,
       runAnimation,

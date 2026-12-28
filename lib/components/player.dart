@@ -103,6 +103,22 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   // Acumulador de distancia para el polvo de caminar/correr.
   double _stepDustAccum = 0;
 
+  //*** muerte y reinicio
+  // Posición inicial (coincide con createBody()) y límite inferior del mapa
+  // (70 tiles * 32 px * 0.1 = 224 m, más un margen) para detectar caídas.
+  static const double _spawnX = 15.0;
+  static const double _spawnY = 15.0;
+  final Vector2 _spawnPosition = Vector2(_spawnX, _spawnY);
+  static const double _deathY = 240.0;
+  // Última posición apoyada: si el jugador cae al vacío, la animación de
+  // muerte se reproduce aquí para que siga siendo visible en pantalla.
+  final Vector2 _lastGroundedPosition = Vector2(_spawnX, _spawnY);
+  // Indica si el jugador está muerto; bloquea teclado y física del jugador.
+  bool isDead = false;
+  // Avisos al juego para mostrar el Game Over y para reiniciar la partida.
+  void Function()? onDeath;
+  void Function()? onRestart;
+
   // state
   MovementType movementType = MovementType.idle;
 
@@ -127,10 +143,9 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
   @override
   Body createBody() {
-    final position = Vector2.all(15);
     final shape = Polygon.box(3, 5);
     final bodyDef = BodyDef(
-      position: position,
+      position: _spawnPosition.clone(),
       type: BodyType.dynamic,
       userData: this,
       fixedRotation: true,
@@ -176,6 +191,15 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
   @override
   bool onKeyEvent(KeyEvent event, Set<LogicalKeyboardKey> keysPressed) {
+    // Muerto: único control permitido es R para reiniciar; las teclas de juego
+    // se ignoran para no dejar impulsos ni intenciones acumuladas.
+    if (isDead) {
+      if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.keyR) {
+        onRestart?.call();
+      }
+      return true;
+    }
+
     // Guardamos el estado completo del teclado; update(dt) lo consulta cada frame.
     _keysPressed
       ..clear()
@@ -253,6 +277,20 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
   @override
   void update(double dt) {
+    if (isDead) {
+      // Muerto: el cuerpo queda quieto y solo se actualiza el componente hijo
+      // para que la animación de muerte avance hasta su último frame.
+      body.linearVelocity = Vector2.zero();
+      super.update(dt);
+      return;
+    }
+    // Caída por debajo del mapa: dispara la muerte antes de cualquier control.
+    if (body.position.y > _deathY) {
+      die();
+      super.update(dt);
+      return;
+    }
+
     //*** 1. Temporizadores de estado
     if (_dashTimer > 0) {
       _dashTimer = (_dashTimer - dt).clamp(0, _dashDuration);
@@ -261,6 +299,8 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       _dashCooldownTimer = (_dashCooldownTimer - dt).clamp(0, _dashCooldown);
     }
     if (_groundSensor.onGround) {
+      // Guardamos la última posición segura por si luego caemos al vacío.
+      _lastGroundedPosition.setFrom(body.position);
       // En suelo se recargan el coyote time y el doble salto.
       _coyoteTimer = _coyoteTime;
       _airTime = 0;
@@ -419,6 +459,72 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
     // Ajustamos la cadencia de los frames de caminar/correr según la velocidad.
     playerComponent.syncAnimationSpeed(speedX, _walkSpeed, _runSpeed);
+  }
+
+  /// Mata al jugador: congela el cuerpo, reproduce deadAnimation y avisa al
+  /// juego para que muestre el Game Over. Lo llaman la caída fuera del mapa y
+  /// futuros peligros (pinchos, enemigos...).
+  void die() {
+    if (isDead) return;
+    isDead = true;
+    // Limpiamos entradas y temporizadores para que no quede ninguna acción pendiente.
+    _keysPressed.clear();
+    _jumpBufferTimer = 0;
+    _coyoteTimer = 0;
+    _airTime = 0;
+    _dashTimer = 0;
+    _dashCooldownTimer = 0;
+    body.linearVelocity = Vector2.zero();
+
+    // Si la muerte fue por caer al vacío, volvemos a la última posición segura
+    // (un metro por encima) para que la animación se vea en pantalla.
+    // body.position devuelve una copia desde FFI: hay que usar setTransform().
+    if (body.position.y > _deathY) {
+      body.setTransform(
+        Vector2(
+          _lastGroundedPosition.x,
+          _lastGroundedPosition.y - 1,
+        ),
+        Rot.fromAngle(0),
+      );
+    }
+
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    _shadow?.hide();
+    movementType = MovementType.dead;
+    playerComponent.playDead();
+    onDeath?.call();
+  }
+
+  /// Devuelve al jugador al inicio y restaura su estado para volver a jugar
+  /// sin recargar el mapa ni recrear los cuerpos físicos.
+  void reset() {
+    isDead = false;
+    _keysPressed.clear();
+    _jumpBufferTimer = 0;
+    _coyoteTimer = _coyoteTime;
+    _airTime = 0;
+    _doubleJumpUsed = false;
+    _dashTimer = 0;
+    _dashCooldownTimer = 0;
+    _raycastPulseTimer = 0;
+    _wasOnGround = false;
+    _lastAirVy = 0;
+    _stepDustAccum = 0;
+    _lastGroundedPosition.setFrom(_spawnPosition);
+
+    body.setTransform(_spawnPosition.clone(), Rot.fromAngle(0));
+    body.linearVelocity = Vector2.zero();
+    _groundSensor.reset();
+    _jumpRaycast?.fadeOut();
+    _jumpRaycast = null;
+    _shadow?.setGrounded(
+      _spawnPosition.x,
+      _spawnPosition.y + _bodyHalfHeight,
+    );
+    movementType = MovementType.idle;
+    playerComponent.setMode(MovementType.idle);
   }
 
   @override
@@ -650,7 +756,18 @@ class PlayerComponent extends Character {
       case MovementType.fall:
         animation = jumpAnimation;
         break;
+      case MovementType.dead:
+        animation = deadAnimation;
+        break;
     }
+  }
+
+  /// Reproduce la animación de muerte desde el primer frame. Al asignar
+  /// `animation`, Flame crea un ticker nuevo; como `deadAnimation` no hace loop,
+  /// se queda en el último fotograma al terminar.
+  void playDead() {
+    movementType = MovementType.dead;
+    animation = deadAnimation;
   }
 
   /// Cambia el sentido del sprite solo cuando realmente cambia la dirección,
@@ -665,6 +782,7 @@ class PlayerComponent extends Character {
   /// `stepTime`: reducimos el tiempo por frame al aumentar la velocidad para que
   /// correr se vea claramente más rápido que caminar.
   void syncAnimationSpeed(double speedX, double walkSpeed, double runSpeed) {
+    if (animation == null) return;
     if (animation != walkAnimation && animation != runAnimation) return;
     final base = animation == runAnimation ? runSpeed : walkSpeed;
     final factor = (speedX / base).clamp(0.35, 1.6);
