@@ -189,6 +189,14 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       if (_isJumpKey(event.logicalKey)) {
         // Guardamos la intención de saltar; update(dt) la consume con
         // coyote time / jump buffer / doble salto según corresponda.
+
+        /*
+        Para qué sirve el buffer en la práctica
+        Imagina que vas cayendo y pulsas Space 0.05 s antes de tocar el suelo:
+        - Con _jumpBufferTimer: en ese frame _jumpBufferTimer = 0.12 y, como aún no hay suelo ni coyote, no se gasta el doble salto; 3 frames después aterrizas, el buffer aún vale 0.07 > 0, y dispara el salto normal inmediatamente.
+        - Solo con _keysPressed: en el frame de la pulsación estás en el aire, así que o bien se consume el doble salto (perdiendo el salto normal y gastando el doble), o bien se ignora la pulsación y, si ya soltaste la tecla al aterrizar, no sale ningún salto.
+        */
+
         _jumpBufferTimer = _jumpBufferTime;
       } else if (event.logicalKey == LogicalKeyboardKey.keyC) {
         _tryDash();
@@ -274,13 +282,13 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
     //*** 2. Consumo del jump buffer
     if (_jumpBufferTimer > 0 && (_groundSensor.onGround || _coyoteTimer > 0)) {
-      // Salto normal o desde el coyote time (justo tras dejar un borde).
+      // SALTO normal o desde el coyote time (justo tras dejar un borde).
       _executeJump(_playerNormalJump);
       _doubleJumpUsed = false;
     } else if (_jumpBufferTimer > 0 &&
         !_doubleJumpUsed &&
         _airTime >= _doubleJumpMinDelay) {
-      // Doble salto disponible casi de inmediato: solo un margen mínimo para
+      // DOBLE SALTO disponible casi de inmediato: solo un margen mínimo para
       // evitar que una sola pulsación dispare dos saltos seguidos.
       _doubleJumpUsed = true;
       _executeJump(_doubleJumpVelocity);
@@ -290,23 +298,26 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     // Durante el dash conservamos la velocidad impulsada; después decae suave.
     if (_dashTimer <= 0) {
       final dir = _horizontalDirection();
+      // velocidad actual del cuerpo
       final vx = body.linearVelocity.x;
       double newVx = vx;
 
       if (_groundSensor.onGround) {
         // En el suelo Shift sí permite correr y se frena rápido al soltar.
+        // velocidad que deberia de tener: caminando o corriendo
         final targetVx = dir * (_isRunning ? _runSpeed : _walkSpeed);
         final rate = dir != 0 ? _groundAcceleration : _groundFriction;
         newVx = _moveTowards(vx, targetVx, rate * dt);
+        // se mueve en el aire (teclas de direcciones pulsadas en el aire)
       } else if (dir != 0) {
         // En el aire Shift no acelera: el objetivo máximo es _walkSpeed.
-        final targetVx = dir * _walkSpeed;
+        // final targetVx = dir * _walkSpeed;
         // Solo ajustamos si vamos más despacio o si queremos girar; si ya
         // venimos más rápido en el mismo sentido conservamos el impulso,
         // evitando el freno al saltar corriendo o justo tras un dash.
-        if (dir * vx < 0 || vx.abs() < targetVx) {
-          newVx = _moveTowards(vx, targetVx, _airAcceleration * dt);
-        }
+        // if (dir * vx < 0 || vx.abs() < targetVx) {
+        //  // newVx = _moveTowards(vx, targetVx, _airAcceleration * dt);
+        // }
       } else {
         // Sin tecla en el aire: rozamiento muy leve, se mantiene la inercia.
         newVx = _moveTowards(vx, 0, _airDrag * dt);
