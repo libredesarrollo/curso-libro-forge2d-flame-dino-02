@@ -4,6 +4,7 @@ import 'package:dino02/components/character.dart';
 import 'package:dino02/components/game_over_overlay.dart';
 import 'package:dino02/components/ground.dart';
 import 'package:dino02/components/player.dart';
+import 'package:dino02/components/solid_body.dart';
 import 'package:dino02/debug_config.dart';
 import 'package:flame/components.dart';
 import 'package:flame/events.dart';
@@ -56,20 +57,7 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
       camera.viewport.add(FpsTextComponent(position: Vector2(10, 10)));
     }
 
-    world.customFilterCallback = (shapeA, shapeB) {
-      final userDataA = shapeA.body.userData;
-      final userDataB = shapeB.body.userData;
-      final isPlayerGround =
-          (userDataA is PlayerBody && userDataB is GroundBody) ||
-              (userDataA is GroundBody && userDataB is PlayerBody);
-
-      if (isPlayerGround &&
-          _playerBody.movementType == MovementType.jump &&
-          _playerBody.body.linearVelocity.y < 0) {
-        return false;
-      }
-      return true;
-    };
+    world.customFilterCallback = shouldCollide;
 
     // // world.customFilterCallback = (shapeA, shapeB) {
     // //   final userDataA = shapeA.body.userData;
@@ -81,6 +69,26 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
     // //   }
     // //   return true;
     // // };
+  }
+
+  /// Filtro de colisiones consultado por Forge2D en cada par de formas.
+  /// Solo ignora las plataformas *one-way* (`GroundBody.isOneWay == true`)
+  /// mientras el jugador está subiendo (`movementType == jump` y `vy < 0`);
+  /// los bloques sólidos (`SolidBody`) nunca se atraviesan.
+  bool shouldCollide(Shape shapeA, Shape shapeB) {
+    final userDataA = shapeA.body.userData;
+    final userDataB = shapeB.body.userData;
+    final other = userDataA is PlayerBody
+        ? userDataB
+        : (userDataB is PlayerBody ? userDataA : null);
+
+    if (other is GroundBody &&
+        other.isOneWay &&
+        _playerBody.movementType == MovementType.jump &&
+        _playerBody.body.linearVelocity.y < 0) {
+      return false;
+    }
+    return true;
   }
 
   /// Reinicia la partida sin recargar el mapa: devuelve al jugador al inicio,
@@ -96,16 +104,15 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
     final objGroup = tiledMap.tileMap.getLayer<ObjectGroup>('ground');
 
     for (var obj in objGroup!.objects) {
-      //*** BOX
-      // world.add(GroundBody(
-      //     size: screenToWorld(Vector2(obj.width / 2, obj.height / 2)),
-      //     pos: screenToWorld(
-      //         Vector2(obj.x + (obj.width / 2), obj.y + (obj.height / 2)))));
-
-      //*** LINE
-      world.add(GroundBody(
-          size: screenToWorld(Vector2(obj.width, obj.height)),
-          pos: screenToWorld(Vector2(obj.x, obj.y))));
+      final pos = screenToWorld(Vector2(obj.x, obj.y));
+      final size = screenToWorld(Vector2(obj.width, obj.height));
+      // Objetos anchos y delgados (≥80 px de ancho, ≤45 px de alto) son
+      // plataformas one-way; el resto (bloques altos y escalones) son sólidos.
+      if (obj.width >= 80 && obj.height <= 45) {
+        world.add(GroundBody(size: size, pos: pos));
+      } else {
+        world.add(SolidBody(size: size, pos: pos));
+      }
     }
     tiledMap.scale = Vector2.all(.1);
     world.add(tiledMap);

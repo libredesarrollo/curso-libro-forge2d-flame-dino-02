@@ -1,0 +1,293 @@
+<h1>
+    Anexo: plataformas <em>one-way</em> y bloques sólidos
+</h1>
+<p>
+    Antes, todos los objetos del grupo <code>ground</code> de <code>map3.tmx</code> se creaban como un <code>Segment</code>
+    horizontal sobre <code>pos.y</code> y se ignoraban por completo mientras el jugador subía. Eso hacía que los 59 bloques
+    altos del mapa se atravesaran por los lados y que no sirvieran de pared ni de techo. Ahora el mapa distingue dos
+    tipos de suelo: plataformas delgadas de un solo sentido (<code>GroundBody</code>) y bloques sólidos
+    (<code>SolidBody</code>).
+</p>
+
+<h2>
+    1. La plataforma <em>one-way</em>: <code>lib/components/ground.dart</code>
+</h2>
+<p>
+    <code>GroundBody</code> conserva los campos <code>pos</code> (esquina superior izquierda en metros) y
+    <code>size</code> (ancho y alto convertidos a metros). Su forma física sigue siendo un <code>Segment</code> de
+    <code>pos</code> a <code>pos + (size.x, 0)</code>, es decir, una línea sin grosor en el borde superior del objeto de
+    Tiled. La novedad es el getter <code>isOneWay</code>, que devuelve <code>true</code> y sirve para que el filtro de
+    colisiones sepa que este cuerpo se puede atravesar al subir. <code>renderBody</code> sigue controlado por
+    <code>DebugConfig.showHitboxes</code>.
+</p>
+<pre><code class="language-plaintext">/// Plataforma delgada de un solo sentido (*one-way*): se puede subir a través
+/// desde abajo, pero el jugador se apoya sobre ella al caer.
+///
+/// Su forma física es un [Segment] horizontal sobre el borde superior del
+/// objeto de Tiled (`pos.y`), sin grosor. Los bloques altos y sólidos usan
+/// [SolidBody], que hereda de esta clase pero cambia [isOneWay] y la forma.
+class GroundBody extends BodyComponent {
+  final Vector2 pos;
+  final Vector2 size;
+
+  GroundBody({required this.size, required this.pos}) : super() {
+    renderBody = DebugConfig.showHitboxes;
+  }
+
+  /// Indica si el filtro de colisiones permite atravesar el cuerpo al subir.
+  /// [SolidBody] lo sobrescribe a `false`.
+  bool get isOneWay =&gt; true;
+
+  @override
+  Body createBody() {
+    final shape = Segment(point1: pos, point2: Vector2(pos.x + size.x, pos.y));
+    final bodyDef = BodyDef(
+        userData: this, position: Vector2.zero(), type: BodyType.static);
+
+    final shapeDef = ShapeDef(
+      density: 0,
+      material: SurfaceMaterial(friction: 0, restitution: 0),
+    );
+
+    return world.createBody(bodyDef)..createShape(shape, shapeDef);
+  }
+}</code></pre>
+<p>
+    Fíjate en <code>BodyDef</code>: el cuerpo es <code>static</code> y su <code>userData</code> es el propio componente.
+    Ese <code>userData</code> es lo que más adelante permite al filtro y a los contactos distinguir jugador, plataforma y
+    bloque sin buscar referencias globales.
+</p>
+
+<h2>
+    2. El bloque sólido: <code>lib/components/solid_body.dart</code>
+</h2>
+<p>
+    <code>SolidBody</code> <strong>hereda de <code>GroundBody</code></strong> en lugar de ser una clase independiente.
+    Esto es importante porque <code>PlayerBody.beginContact()</code> y <code>endContact()</code> comprueban
+    <code>other is GroundBody</code>: al heredar, los bloques sólidos alimentan el mismo sensor de suelo y no hace falta
+    duplicar la lógica de aterrizaje ni el polvo. Lo que cambia son dos cosas:
+</p>
+<ul>
+    <li><code>isOneWay</code> se sobrescribe a <code>false</code>: nunca se atraviesa, ni subiendo ni de lado.</li>
+    <li><code>createBody()</code> usa una caja <code>Polygon.box(size.x / 2, size.y / 2)</code> en lugar de un segmento.</li>
+</ul>
+<p>
+    Dos detalles de <code>Polygon.box</code> y la posición: el método recibe <strong>semiejes</strong> (mitad del ancho y
+    mitad del alto), no el tamaño completo; y como una caja se centra en el origen de su cuerpo, el <code>BodyDef</code>
+    se coloca en <code>pos + size / 2</code>. Así la tapa superior de la caja queda exactamente en <code>pos.y</code>, la
+    misma línea donde estaba el <code>Segment</code> de la plataforma, y el borde izquierdo en <code>pos.x</code>.
+</p>
+<pre><code class="language-plaintext">/// Bloque sólido del mapa (piso, columnas y bloques verticales).
+///
+/// Hereda de [GroundBody] para que el sensor de suelo
+/// (`PlayerBody.beginContact` / `endContact`) lo reconozca igual que una
+/// plataforma, pero **no** es *one-way*: nunca se puede atravesar, ni subiendo
+/// ni de lado. Su forma es una caja con semiejes `size / 2` centrada en
+/// `pos + size / 2`, de modo que la tapa superior sigue exactamente en `pos.y`.
+class SolidBody extends GroundBody {
+  SolidBody({required super.size, required super.pos});
+
+  @override
+  bool get isOneWay =&gt; false;
+
+  @override
+  Body createBody() {
+    // Polygon.box recibe SEMIEJES, no ancho/alto completos.
+    final shape = Polygon.box(size.x / 2, size.y / 2);
+    final bodyDef = BodyDef(
+      userData: this,
+      position: pos + size / 2,
+      type: BodyType.static,
+    );
+    final shapeDef = ShapeDef(
+      density: 0,
+      material: SurfaceMaterial(friction: 0, restitution: 0),
+    );
+
+    return world.createBody(bodyDef)..createShape(shape, shapeDef);
+  }
+}</code></pre>
+
+<h2>
+    3. Clasificación de los 92 objetos: <code>lib/main.dart</code>
+</h2>
+<p>
+    En <code>_tile()</code> se carga <code>map3.tmx</code> y se recorre el grupo <code>ground</code>. Primero se
+    convierten a metros <code>pos</code> y <code>size</code> con <code>screenToWorld()</code> (la escala del mapa es
+    0.1, así que 32 px pasan a 3.2 m). La bifurcación mira las dimensiones <strong>originales en píxeles</strong> del
+    objeto de Tiled:
+</p>
+<pre><code class="language-plaintext">    for (var obj in objGroup!.objects) {
+      final pos = screenToWorld(Vector2(obj.x, obj.y));
+      final size = screenToWorld(Vector2(obj.width, obj.height));
+      // Objetos anchos y delgados (≥80 px de ancho, ≤45 px de alto) son
+      // plataformas one-way; el resto (bloques altos y escalones) son sólidos.
+      if (obj.width &gt;= 80 &amp;&amp; obj.height &lt;= 45) {
+        world.add(GroundBody(size: size, pos: pos));
+      } else {
+        world.add(SolidBody(size: size, pos: pos));
+      }
+    }</code></pre>
+<p>
+    La regla <code>obj.width &gt;= 80 &amp;&amp; obj.height &lt;= 45</code> identifica los objetos anchos y delgados:
+    el piso largo de 2876 × 28 px y las repisas de ~90 × 30 px. Son <strong>33 plataformas</strong> <code>GroundBody</code>.
+    Los otros <strong>59 objetos</strong> (bloques de ~94 × 95 px, columnas de ~34 × 93 px y escalones) son
+    <code>SolidBody</code>. Con esta regla el jugador puede subir a través de las repisas, pero choca de frente contra
+    los bloques altos.
+</p>
+
+<h2>
+    4. El filtro de colisiones: <code>shouldCollide()</code>
+</h2>
+<p>
+    Forge2D consulta <code>customFilterCallback</code> para cada par de forma que pasa el filtro normal. La lógica se
+    extrajo a un método de <code>MyGame</code> y se registra así:
+</p>
+<pre><code class="language-plaintext">    world.customFilterCallback = shouldCollide;</code></pre>
+<p>
+    El método recibe las dos <code>Shape</code> del par, sin garantía de orden. Primero averigua cuál de los dos
+    <code>userData</code> es el «otro» cuerpo respecto al jugador; si ninguno es <code>PlayerBody</code>, <code>other</code>
+    queda en <code>null</code> y la función devuelve <code>true</code> (las colisiones entre bloques y plataformas no se
+    tocan). La condición para ignorar una colisión exige <strong>cuatro cosas a la vez</strong>:
+</p>
+<ul>
+    <li><code>other is GroundBody</code>: el otro cuerpo es suelo (plataforma o bloque).</li>
+    <li><code>other.isOneWay</code>: además es plataforma delgada; un <code>SolidBody</code> corta aquí.</li>
+    <li><code>_playerBody.movementType == MovementType.jump</code>: el jugador está en un salto, no corriendo ni cayendo.</li>
+    <li><code>_playerBody.body.linearVelocity.y &lt; 0</code>: va hacia arriba (+Y es hacia abajo en este juego).</li>
+</ul>
+<p>
+    Si se cumplen las cuatro, devuelve <code>false</code> y Forge2D descarta el par durante ese frame: el jugador
+    atraviesa la repisa. En cualquier otro caso devuelve <code>true</code>, de modo que al empezar a caer
+    (<code>vy &gt;= 0</code>) la plataforma vuelve a ser sólida y lo recibe. Antes esta condición solo comprobaba
+    <code>movementType == jump</code> y aplicaba a <em>todo</em> el suelo; además el filtro era una closure anónima, que
+    <code>forge2d</code> solo permite asignar (no leer), difícil de probar. Tenerlo en <code>MyGame.shouldCollide()</code>
+    hace explícita la regla y permite testearla directamente.
+</p>
+<pre><code class="language-plaintext">  /// Filtro de colisiones consultado por Forge2D en cada par de formas.
+  /// Solo ignora las plataformas *one-way* (`GroundBody.isOneWay == true`)
+  /// mientras el jugador está subiendo (`movementType == jump` y `vy &lt; 0`);
+  /// los bloques sólidos (`SolidBody`) nunca se atraviesan.
+  bool shouldCollide(Shape shapeA, Shape shapeB) {
+    final userDataA = shapeA.body.userData;
+    final userDataB = shapeB.body.userData;
+    final other = userDataA is PlayerBody
+        ? userDataB
+        : (userDataB is PlayerBody ? userDataA : null);
+
+    if (other is GroundBody &amp;&amp;
+        other.isOneWay &amp;&amp;
+        _playerBody.movementType == MovementType.jump &amp;&amp;
+        _playerBody.body.linearVelocity.y &lt; 0) {
+      return false;
+    }
+    return true;
+  }</code></pre>
+
+<h2>
+    5. Contactos y sensor de suelo: <code>lib/components/player.dart</code>
+</h2>
+<p>
+    Como <code>SolidBody</code> hereda de <code>GroundBody</code>, los contactos con bloques siguen entrando en
+    <code>beginContact()</code>. Aquí el normal del contacto decide si el golpe cuenta como apoyarse o como chocar
+    contra una pared: se ajusta el signo según si el jugador quedó como <code>bodyA</code> o <code>bodyB</code> y se
+    exige que el componente vertical sea dominante (<code>abs(ny) &gt;= 0.5</code>). Un golpe lateral contra un bloque
+    alto no suma contacto al sensor, así que no activa el salto ni el polvo de aterrizaje en mitad del aire.
+</p>
+<pre><code class="language-plaintext">  @override
+  void beginContact(Object other, Contact contact) {
+    // GroundBody incluye tanto plataformas one-way como SolidBody; el normal
+    // vertical filtra los golpes laterales contra bloques y paredes.
+    if (other is GroundBody) {
+      final normal = contact.normal;
+      var isFloor = true;
+
+      if (normal != null) {
+        // Ajusta el signo si este cuerpo quedó como bodyB en el contacto.
+        final ny = contact.bodyA.userData == this ? normal.y : -normal.y;
+        isFloor = ny &lt;= -0.5 || ny &gt;= 0.5;
+      }
+
+      if (isFloor) {
+        _groundSensor.addContact();
+      }
+    }
+    super.beginContact(other, contact);</code></pre>
+<p>
+    En <code>endContact()</code> no hace falta distinguir tipos: cualquier <code>GroundBody</code> (plataforma o bloque)
+    que deje de tocar al jugador resta un contacto del sensor:
+</p>
+<pre><code class="language-plaintext">  @override
+  void endContact(Object other, Contact contact) {
+    if (other is GroundBody) {
+      _groundSensor.removeContact();
+    }
+    super.endContact(other, contact);
+  }</code></pre>
+
+<h2>
+    6. El raycast ve la forma real: <code>lib/components/player.dart</code>
+</h2>
+<p>
+    <code>_updateJumpRaycast()</code> no cambió su lógica, pero al existir cajas sólidas ahora <code>world.castRay()</code>
+    golpea la cara superior o lateral de un <code>SolidBody</code> y el borde sin grosor de un <code>GroundBody</code>.
+    El origen sigue siendo el centro del cuerpo para no saltarse el <code>Segment</code> cuando el jugador está apoyado,
+    y el callback ignora el auto-impacto devolviendo <code>-1</code>. Con <code>DebugConfig.showLogs</code> se puede ver
+    en consola si el impacto fue contra <code>GroundBody</code> o contra <code>SolidBody</code>.
+</p>
+<pre><code class="language-plaintext">    // Origen en el CENTRO del cuerpo, no justo bajo los pies:
+    // Las plataformas one-way (GroundBody) son Segment sin grosor y al estar
+    // apoyado el jugador la base coincide con ese segmento; los bloques
+    // (SolidBody) son cajas. Si el rayo naciera por debajo de la base,
+    // cruzaría el segmento sin chocar y no lo detectaría.
+    // Al nacer dentro del propio PlayerBody, el callback ignora el auto-impacto
+    // (fraction=0, normal=[0,0]) y deja seguir el rayo hacia el suelo.
+    // En este juego +Y es hacia abajo (gravedad = Vector2(0, 40)).
+    final origin = body.position.clone();
+    const maxDistance = 35.0; // 5 para salir del cuerpo + 30 por debajo de los pies
+    // castRay recibe una traslación (longitud del rayo), no un punto final.
+    final translation = Vector2(0, maxDistance);
+
+    // -1 ignora el hit y continúa el rayo; 0 se detiene en el primer hit válido.
+    RayHit? hit;
+    world.castRay(origin, translation, (candidate) {
+      if (candidate.shape.body.userData == this) {
+        return -1; // ignorar el propio jugador
+      }
+      hit = candidate;
+      return 0; // primer suelo/plataforma encontrado
+    });
+
+    // Log de depuración opcional: se activa con DebugConfig.showLogs para ver
+    // a qué cuerpo golpeó cada candidato (PlayerBody, GroundBody o SolidBody).
+    if (DebugConfig.showLogs) {
+      for (final candidate in world.castRayAll(origin, translation)) {
+        final hitBody = candidate.shape.body;
+        final owner = hitBody.userData;
+        print(&#x27;&#x27;
+            &#x27;owner=${owner?.runtimeType}, &#x27;
+            &#x27;name=${hitBody.name}, &#x27;
+            &#x27;shape=${candidate.shape.type}, &#x27;
+            &#x27;point=${candidate.point}, &#x27;
+            &#x27;normal=${candidate.normal}, &#x27;
+            &#x27;fraction=${candidate.fraction}, &#x27;
+            &#x27;distancia=${candidate.fraction * maxDistance}, &#x27;
+            &#x27;bodyPos=${hitBody.position}&#x27;);
+      }
+    }</code></pre>
+
+<h2>
+    Resumen y verificación
+</h2>
+<ul>
+    <li><strong>Antes</strong>: 92 objetos convertidos en segmentos, todos atravesables al subir; los bloques altos no
+        tenían lados ni techo.</li>
+    <li><strong>Ahora</strong>: 33 plataformas <code>GroundBody</code> (<code>isOneWay == true</code>) + 59 bloques
+        <code>SolidBody</code> (<code>isOneWay == false</code>, caja con semiejes <code>size / 2</code>); el filtro solo
+        ignora las plataformas mientras el jugador sube.</li>
+    <li><strong>Prueba</strong>: <code>test/solid_platform_test.dart</code> comprueba el reparto 33/59, las cuatro ramas
+        del filtro en ambos órdenes de argumentos y que un bloque sólido detiene el movimiento horizontal del jugador.</li>
+    <li><strong>Para ajustar la clasificación</strong>: basta cambiar los umbrales <code>obj.width &gt;= 80</code> y
+        <code>obj.height &lt;= 45</code> en <code>_tile()</code>, o marcar los objetos con propiedades personalizadas en
+        Tiled y leerlas desde <code>obj</code>.</li>
+</ul>

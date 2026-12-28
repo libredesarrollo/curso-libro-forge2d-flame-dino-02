@@ -545,9 +545,10 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   /// Solo detecta: no modifica la física ni el sensor de contactos del salto.
   void _updateJumpRaycast() {
     // Origen en el CENTRO del cuerpo, no justo bajo los pies:
-    // GroundBody es un Segment (sin grosor) y al estar apoyado el jugador la
-    // base coincide con ese segmento. Si el rayo naciera por debajo de la base
-    // (p. ej. upperBound.y + 0.1), cruzaría el suelo sin chocar y no lo detectaría.
+    // Las plataformas one-way (GroundBody) son Segment sin grosor y al estar
+    // apoyado el jugador la base coincide con ese segmento; los bloques
+    // (SolidBody) son cajas. Si el rayo naciera por debajo de la base,
+    // cruzaría el segmento sin chocar y no lo detectaría.
     // Al nacer dentro del propio PlayerBody, el callback ignora el auto-impacto
     // (fraction=0, normal=[0,0]) y deja seguir el rayo hacia el suelo.
     // En este juego +Y es hacia abajo (gravedad = Vector2(0, 40)).
@@ -567,7 +568,7 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     });
 
     // Log de depuración opcional: se activa con DebugConfig.showLogs para ver
-    // a qué cuerpo golpeó cada candidato (userData es PlayerBody o GroundBody).
+    // a qué cuerpo golpeó cada candidato (PlayerBody, GroundBody o SolidBody).
     if (DebugConfig.showLogs) {
       for (final candidate in world.castRayAll(origin, translation)) {
         final hitBody = candidate.shape.body;
@@ -647,6 +648,8 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
   @override
   void beginContact(Object other, Contact contact) {
+    // GroundBody incluye tanto plataformas one-way como SolidBody; el normal
+    // vertical filtra los golpes laterales contra bloques y paredes.
     if (other is GroundBody) {
       final normal = contact.normal;
       var isFloor = true;
