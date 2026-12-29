@@ -154,6 +154,9 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
       density: 1,
       material: SurfaceMaterial(friction: 0, restitution: 0),
       enableContactEvents: true,
+      // Los pinchos son sensores: Forge2D exige este flag también en la forma
+      // visitante (el jugador) para entregar los eventos de sensor.
+      enableSensorEvents: true,
     );
 
     return world.createBody(bodyDef)..createShape(shape, shapeDef);
@@ -516,6 +519,9 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
     body.setTransform(_spawnPosition.clone(), Rot.fromAngle(0));
     body.linearVelocity = Vector2.zero();
+    // setTransform() no despierta un cuerpo dormido: sin esto, tras morir
+    // apoyado en una plataforma el jugador podría quedar congelado al reiniciar.
+    body.isAwake = true;
     _groundSensor.reset();
     _jumpRaycast?.fadeOut();
     _jumpRaycast = null;

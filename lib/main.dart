@@ -1,10 +1,14 @@
 import 'dart:async';
 
 import 'package:dino02/components/character.dart';
+import 'package:dino02/components/falling_block_body.dart';
 import 'package:dino02/components/game_over_overlay.dart';
 import 'package:dino02/components/ground.dart';
+import 'package:dino02/components/hazard_body.dart';
+import 'package:dino02/components/patrol_enemy_body.dart';
 import 'package:dino02/components/player.dart';
 import 'package:dino02/components/solid_body.dart';
+import 'package:dino02/components/spike_body.dart';
 import 'package:dino02/debug_config.dart';
 import 'package:flame/components.dart';
 import 'package:flame/events.dart';
@@ -29,6 +33,8 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
   };
 
   late PlayerBody _playerBody;
+  // Peligros activos del nivel, para restaurarlos al reiniciar la partida.
+  final List<HazardBody> _hazards = [];
 
   MyGame() : super(gravity: Vector2(0, 40), metersToPixels: 10);
 
@@ -92,9 +98,12 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
   }
 
   /// Reinicia la partida sin recargar el mapa: devuelve al jugador al inicio,
-  /// restaura su estado y cierra el overlay de Game Over.
+  /// restaura los peligros a su estado inicial y cierra el overlay de Game Over.
   void restartGame() {
     _playerBody.reset();
+    for (final hazard in _hazards) {
+      hazard.resetHazard();
+    }
     overlays.remove(gameOverOverlay);
   }
 
@@ -114,7 +123,53 @@ class MyGame extends Forge2DGame with HasKeyboardHandlerComponents {
         world.add(SolidBody(size: size, pos: pos));
       }
     }
+    _hazardsFromTiled(tiledMap);
+
     tiledMap.scale = Vector2.all(.1);
     world.add(tiledMap);
+  }
+
+  /// Lee el grupo `hazards` del mapa ya cargado y crea un peligro según el
+  /// `type`: `spike`, `falling_block` o `patrol`.
+  void _hazardsFromTiled(TiledComponent tiledMap) {
+    final objGroup = tiledMap.tileMap.getLayer<ObjectGroup>('hazards');
+
+    for (final obj in objGroup!.objects) {
+      final pos = screenToWorld(Vector2(obj.x, obj.y));
+      final size = screenToWorld(Vector2(obj.width, obj.height));
+
+      switch (obj.type) {
+        case 'spike':
+          _hazards.add(SpikeBody(origin: pos, size: size));
+        case 'falling_block':
+          _hazards.add(
+            FallingBlockBody(
+              origin: pos,
+              size: size,
+              player: _playerBody,
+            ),
+          );
+        case 'patrol':
+          // El rectángulo del objeto marca la ruta; el enemigo mide 32x32 px
+          // y rebota entre los dos extremos de esa ruta.
+          const enemySizePx = 32.0;
+          final enemySize = screenToWorld(Vector2.all(enemySizePx));
+          final half = enemySize.x / 2;
+          final minX = pos.x + half;
+          final maxX = pos.x + size.x - half;
+          _hazards.add(
+            PatrolEnemyBody(
+              origin: pos,
+              size: enemySize,
+              minX: minX,
+              maxX: maxX,
+            ),
+          );
+      }
+    }
+
+    for (final hazard in _hazards) {
+      world.add(hazard);
+    }
   }
 }

@@ -1,0 +1,365 @@
+<h1>
+    Anexo: enemigos y peligros con <code>ContactCallbacks</code>
+</h1>
+<p>
+    El jugador ya usaba <code>ContactCallbacks</code> para detectar el suelo. Los peligros reutilizan exactamente el mismo
+    mecanismo en lugar de crear un sistema aparte: cada peligro es un <code>BodyComponent</code> con <code>userData: this</code>,
+    recibe los contactos en <code>beginContact()</code> y, si el otro cuerpo es <code>PlayerBody</code>, llama a
+    <code>player.die()</code>. Así se aprovechan la animación de muerte, el límite <code>_deathY</code> y el overlay de
+    Game Over que ya existían.
+</p>
+<p>
+    Hay tres tipos de peligro, todos derivados de <code>HazardBody</code>: pinchos estáticos que no empujan,
+    bloques suspendidos que caen al acercarse y un enemigo que patrulla en horizontal. Sus posiciones no están escritas a
+    mano en Dart: se leen del nuevo grupo <code>hazards</code> de <code>assets/tiles/map3.tmx</code>, usando el mismo
+    <code>TiledComponent</code> que carga el mapa.
+</p>
+
+<h2>
+    1. La base compartida: <code>lib/components/hazard_body.dart</code>
+</h2>
+<p>
+    <code>HazardBody</code> es una clase abstracta con dos datos comunes: <code>origin</code> (esquina superior izquierda
+    del objeto de Tiled, ya convertida a metros) y <code>size</code> (ancho y alto en metros). De ellos sale
+    <code>initialCenter</code>, el centro de la caja física, porque Forge2D coloca los cuerpos por su centro y
+    <code>Polygon.box()</code> se construye alrededor del origen del cuerpo. El nombre no es casual: <code>BodyComponent</code>
+    ya define <code>position</code> y <code>center</code>, y este último devuelve <em>la posición actual</em> del centro
+    de masa (<code>body.worldCenterOfMass</code>), que cambia cuando un bloque cae. Llamar <code>center</code> al
+    restaurar un bloque caído lo dejaría donde está; por eso el reinicio usa siempre <code>initialCenter</code>.
+</p>
+<p>
+    En el constructor se respeta <code>DebugConfig.showHitboxes</code> para poder ver u ocultar los hitboxes de todos
+    los peligros sin tocar cada clase. El método <code>resetHazard()</code> queda abstracto: cada subclase sabe cómo
+    volver a su estado inicial.
+</p>
+<pre><code class="language-plaintext">abstract class HazardBody extends BodyComponent with ContactCallbacks {
+  HazardBody({required this.origin, required this.size}) : super(priority: 1) {
+    // Los hitboxes de los peligros siguen el flag global de depuración.
+    renderBody = DebugConfig.showHitboxes;
+  }
+
+  /// Esquina superior izquierda del peligro, en metros (coordenadas del mundo).
+  /// Se llama `origin` para no sombrear `BodyComponent.position`, que devuelve
+  /// la posición real del cuerpo físico.
+  final Vector2 origin;
+
+  /// Ancho y alto del peligro, en metros.
+  final Vector2 size;
+
+  /// Centro inicial de la caja/sensor; los cuerpos de Forge2D se colocan por
+  /// su centro y `BodyComponent.center` ya está reservado por la librería.
+  Vector2 get initialCenter =&gt; origin + size / 2;
+
+  /// Restaura el peligro a su estado inicial al reiniciar la partida.
+  void resetHazard();
+
+  @override
+  void beginContact(Object other, Contact contact) {
+    if (other is PlayerBody) {
+      onPlayerContact(other);
+    }
+    super.beginContact(other, contact);
+  }
+
+  /// Qué ocurre al tocar al jugador. Por defecto lo mata; queda abierto para
+  /// futuros estados (por ejemplo, invencibilidad temporal).
+  void onPlayerContact(PlayerBody player) =&gt; player.die();
+}</code></pre>
+<p>
+    <code>beginContact</code> filtra por <code>other is PlayerBody</code> y delega en <code>onPlayerContact()</code>.
+    Ese método pequeño es el punto de extensión: si más adelante aparece invencibilidad temporal o vidas, solo hay que
+    cambiarlo aquí y todos los peligros heredan el nuevo comportamiento. Llamar a <code>super.beginContact()</code> al
+    final mantiene el contrato del mixin.
+</p>
+
+<h2>
+    2. Los flags de eventos: por qué <code>createBody()</code> necesita permisos explícitos
+</h2>
+<p>
+    En <code>flame_forge2d</code>, la implementación por defecto de <code>BodyComponent.createBody()</code> activa
+    automáticamente <code>enableContactEvents</code> y <code>enableSensorEvents</code> cuando ve un
+    <code>ContactCallbacks</code> en <code>userData</code>. Pero en cuanto una subclase <strong>sobrescribe</strong>
+    <code>createBody()</code>, esa ayuda desaparece: hay que poner los flags a mano en cada <code>ShapeDef</code>. Si se
+    olvidan, el cuerpo existe y colisiona físicamente, pero <code>beginContact()</code> nunca se dispara.
+</p>
+<p>
+    Además, para los sensores Forge2D exige el flag en <strong>ambas</strong> formas: en el sensor
+    (<code>SpikeBody</code>) y en la forma visitante (<code>PlayerBody</code>). Por eso se añadió
+    <code>enableSensorEvents: true</code> al <code>ShapeDef</code> del jugador en
+    <code>lib/components/player.dart</code>, conservando el <code>enableContactEvents: true</code> que ya tenía para
+    el suelo:
+</p>
+<pre><code class="language-plaintext">    final shapeDef = ShapeDef(
+      density: 1,
+      material: SurfaceMaterial(friction: 0, restitution: 0),
+      enableContactEvents: true,
+      // Los pinchos son sensores: Forge2D exige este flag también en la forma
+      // visitante (el jugador) para entregar los eventos de sensor.
+      enableSensorEvents: true,
+    );</code></pre>
+
+<h2>
+    3. Pinchos: <code>lib/components/spike_body.dart</code>
+</h2>
+<p>
+    <code>SpikeBody</code> es un cuerpo <code>static</code> con una caja sensor (<code>isSensor: true</code>) que cubre
+    toda la franja. Sensor significa que no ejerce fuerza: el jugador no rebota ni queda atascado, pero en cuanto
+    solapa la caja se dispara el evento y muere. Se dibuja una fila de triángulos en <code>render()</code> usando
+    coordenadas locales del cuerpo (el canvas ya está centrado en <code>body.position</code>): <code>count</code> calcula
+    cuántas puntas caben, limitado entre 1 y 12, y cada punta va desde la base (<code>baseY = size.y / 2</code>) hasta
+    la punta (<code>tipY = -size.y / 2</code>).
+</p>
+<pre><code class="language-plaintext">  @override
+  Body createBody() {
+    // Como se sobrescribe createBody(), Forge2D no activa los eventos
+    // automáticamente: hay que pedirlos explícitamente en ShapeDef.
+    final shape = Polygon.box(size.x / 2, size.y / 2);
+    final bodyDef = BodyDef(
+      userData: this,
+      position: initialCenter,
+      type: BodyType.static,
+    );
+    final shapeDef = ShapeDef(
+      density: 0,
+      isSensor: true,
+      enableSensorEvents: true,
+      enableContactEvents: true,
+    );
+
+    return world.createBody(bodyDef)..createShape(shape, shapeDef);
+  }</code></pre>
+<p>
+    Como los pinchos nunca cambian de sitio, <code>resetHazard()</code> no hace nada:
+</p>
+<pre><code class="language-plaintext">  @override
+  void resetHazard() {
+    // Los pinchos son estáticos: no hay nada que restaurar.
+  }</code></pre>
+
+<h2>
+    4. Bloque que cae: <code>lib/components/falling_block_body.dart</code>
+</h2>
+<p>
+    <code>FallingBlockBody</code> nace suspendido: es <code>BodyType.dynamic</code> pero con
+    <code>gravityScale: 0</code> y <code>isAwake: false</code>, así que la gravedad del juego
+    (<code>Vector2(0, 40)</code>) no lo mueve hasta que alguien lo despierte. El disparo lo decide <code>update()</code>
+    comparando la posición del jugador con la del bloque:
+</p>
+<ul>
+    <li><code>triggered || player.isDead</code>: si ya cayó o el jugador está muerto, no vuelve a evaluarse.</li>
+    <li><code>dx = (player.body.position.x - body.position.x).abs()</code>: distancia horizontal; debe ser menor que
+        <code>size.x / 2 + triggerHorizontal</code> (por defecto 10 m de margen).</li>
+    <li><code>dy = player.body.position.y - body.position.y</code>: distancia vertical; con <code>+Y</code> hacia abajo,
+        exige <code>dy &gt; -2</code> (el jugador está a la altura o por encima, pero no muy lejos arriba) y
+        <code>dy &lt; triggerDistance</code> (16 m por debajo como máximo).</li>
+</ul>
+<p>
+    Al cumplirse las tres condiciones se marca <code>triggered = true</code>, se pone <code>body.gravityScale = 1</code>
+    y se despierta el cuerpo con <code>body.isAwake = true</code>. A partir de ahí cae solo y cualquier contacto con el
+    jugador pasa por <code>HazardBody.beginContact()</code> y lo mata, tanto si estaba quieto como en movimiento.
+</p>
+<pre><code class="language-plaintext">  @override
+  void update(double dt) {
+    super.update(dt);
+    if (triggered || player.isDead) return;
+
+    final dx = (player.body.position.x - body.position.x).abs();
+    final dy = player.body.position.y - body.position.y;
+    // El jugador debe estar cerca en X y a la altura o debajo del bloque
+    // (dy &gt; -2 permite disparar justo cuando pasa por arriba).
+    if (dx &lt; size.x / 2 + triggerHorizontal &amp;&amp;
+        dy &gt; -2 &amp;&amp;
+        dy &lt; triggerDistance) {
+      triggered = true;
+      body.gravityScale = 1;
+      body.isAwake = true;
+    }
+  }</code></pre>
+<p>
+    El reinicio debe deshacer todo eso. Como <code>body.position</code> devuelve un <code>Vector2</code> nuevo desde
+    FFI, no basta con modificarlo: se usa <code>setTransform(initialCenter, Rot.fromAngle(0))</code> para devolverlo a
+    su centro original, y se apagan gravedad, velocidad y sueño. Fíjate en que se usa <code>initialCenter</code> y no
+    <code>center</code>: <code>BodyComponent.center</code> es el centro <em>actual</em> del cuerpo caído.
+</p>
+<pre><code class="language-plaintext">  @override
+  void resetHazard() {
+    triggered = false;
+    body.gravityScale = 0;
+    body.linearVelocity = Vector2.zero();
+    body.isAwake = false;
+    body.setTransform(initialCenter, Rot.fromAngle(0));
+  }</code></pre>
+
+<h2>
+    5. Enemigo que patrulla: <code>lib/components/patrol_enemy_body.dart</code>
+</h2>
+<p>
+    <code>PatrolEnemyBody</code> es <code>BodyType.kinematic</code>: la gravedad no lo afecta y ningún cuerpo lo empuja,
+    pero sí genera contactos con el jugador. <code>minX</code> y <code>maxX</code> son los límites del <em>centro</em>
+    del cuerpo (no de sus bordes), <code>speed</code> es la velocidad en m/s y <code>direction</code> vale <code>+1</code>
+    hacia la derecha o <code>-1</code> hacia la izquierda. <code>_centerY</code> guarda la altura inicial para que la
+    patrulla sea estrictamente horizontal.
+</p>
+<p>
+    En cada <code>update()</code> se calcula <code>nextX</code> y se comparan los extremos. Si se alcanza <code>maxX</code>,
+    se fija ahí y se invierte <code>direction</code>; lo mismo con <code>minX</code>. Luego se aplica
+    <code>setTransform(Vector2(nextX, _centerY), Rot.fromAngle(0))</code>, otra vez porque <code>body.position</code>
+    es una copia. Los ojos del <code>render()</code> se desplazan con <code>direction</code> para que se lea hacia dónde
+    mira el enemigo.
+</p>
+<pre><code class="language-plaintext">  @override
+  void update(double dt) {
+    super.update(dt);
+    if (minX >= maxX) return;
+
+    var nextX = body.position.x + direction * speed * dt;
+    if (nextX &gt;= maxX) {
+      nextX = maxX;
+      direction = -1;
+    } else if (nextX &lt;= minX) {
+      nextX = minX;
+      direction = 1;
+    }
+    body.setTransform(Vector2(nextX, _centerY), Rot.fromAngle(0));
+  }</code></pre>
+<p>
+    Al reiniciar se devuelve <code>direction</code> a <code>1</code> y el cuerpo a <code>initialCenter</code>:
+</p>
+<pre><code class="language-plaintext">  @override
+  void resetHazard() {
+    direction = 1;
+    body.linearVelocity = Vector2.zero();
+    body.setTransform(initialCenter, Rot.fromAngle(0));
+  }</code></pre>
+
+<h2>
+    6. El grupo <code>hazards</code> en <code>assets/tiles/map3.tmx</code>
+</h2>
+<p>
+    Se añadió un séptimo grupo de objetos al mapa (y se actualizaron <code>nextlayerid="8"</code> y
+    <code>nextobjectid="124"</code>) colocando los peligros sobre plataformas y recorridos existentes. El atributo
+    <code>type</code> de cada objeto es el que decide qué clase se instancia:
+</p>
+<pre><code class="language-plaintext"> &lt;objectgroup id="7" name="hazards"&gt;
+  &lt;object id="117" type="spike" x="360" y="173" width="80" height="14"/&gt;
+  &lt;object id="118" type="spike" x="560" y="173" width="80" height="14"/&gt;
+  &lt;object id="119" type="spike" x="1100" y="2198" width="120" height="14"/&gt;
+  &lt;object id="120" type="spike" x="2400" y="1999" width="64" height="14"/&gt;
+  &lt;object id="121" type="falling_block" x="2580" y="1750" width="36" height="36"/&gt;
+  &lt;object id="122" type="falling_block" x="460" y="40" width="36" height="36"/&gt;
+  &lt;object id="123" type="patrol" x="1560" y="1568" width="260" height="32"/&gt;
+ &lt;/objectgroup&gt;</code></pre>
+<p>
+    Hay <strong>4 pinchos</strong>, <strong>2 bloques que caen</strong> y <strong>1 ruta de patrulla</strong>. La
+    biblioteca <code>tiled 0.11.1</code> expone ese atributo como <code>TiledObject.type</code> (lee <code>class</code>
+    o, si no existe, <code>type</code>). En el caso de <code>patrol</code>, el rectángulo no es el tamaño del enemigo
+    sino su <em>ruta</em>: el enemigo mide 32 × 32 px y rebota entre los dos extremos de ese rectángulo.
+</p>
+
+<h2>
+    7. Conexión en <code>lib/main.dart</code>
+</h2>
+<p>
+    <code>_tile()</code> ya cargaba <code>map3.tmx</code> en un <code>TiledComponent</code>; no se carga un segundo
+    mapa para los peligros, sino que se pasa esa misma referencia a <code>_hazardsFromTiled(tiledMap)</code> antes de
+    escalarlo y añadirlo al <code>world</code>. La conversión a metros vuelve a usar <code>screenToWorld()</code> con la
+    escala 0.1 del mapa (32 px → 3.2 m), igual que para el suelo.
+</p>
+<p>
+    El <code>switch (obj.type)</code> reparte los objetos entre las tres subclases. En <code>patrol</code>,
+    <code>half = enemySize.x / 2</code> se resta por cada lado para que el <em>centro</em> del enemigo no se salga de
+    la ruta: <code>minX = pos.x + half</code> y <code>maxX = pos.x + size.x - half</code>. Al terminar, todos los
+    peligros se guardan en la lista <code>_hazards</code> y se añaden al <code>world</code>.
+</p>
+<pre><code class="language-plaintext">  /// Lee el grupo `hazards` del mapa ya cargado y crea un peligro según el
+  /// `type`: `spike`, `falling_block` o `patrol`.
+  void _hazardsFromTiled(TiledComponent tiledMap) {
+    final objGroup = tiledMap.tileMap.getLayer&lt;ObjectGroup&gt;('hazards');
+
+    for (final obj in objGroup!.objects) {
+      final pos = screenToWorld(Vector2(obj.x, obj.y));
+      final size = screenToWorld(Vector2(obj.width, obj.height));
+
+      switch (obj.type) {
+        case 'spike':
+          _hazards.add(SpikeBody(origin: pos, size: size));
+        case 'falling_block':
+          _hazards.add(
+            FallingBlockBody(
+              origin: pos,
+              size: size,
+              player: _playerBody,
+            ),
+          );
+        case 'patrol':
+          // El rectángulo del objeto marca la ruta; el enemigo mide 32x32 px
+          // y rebota entre los dos extremos de esa ruta.
+          const enemySizePx = 32.0;
+          final enemySize = screenToWorld(Vector2.all(enemySizePx));
+          final half = enemySize.x / 2;
+          final minX = pos.x + half;
+          final maxX = pos.x + size.x - half;
+          _hazards.add(
+            PatrolEnemyBody(
+              origin: pos,
+              size: enemySize,
+              minX: minX,
+              maxX: maxX,
+            ),
+          );
+      }
+    }
+
+    for (final hazard in _hazards) {
+      world.add(hazard);
+    }
+  }</code></pre>
+<p>
+    <code>restartGame()</code> recorre esa lista y llama a <code>resetHazard()</code> sobre cada peligro, además de
+    <code>_playerBody.reset()</code> y de cerrar el overlay. El mapa no se recarga: los mismos cuerpos vuelven a su
+    estado inicial.
+</p>
+<pre><code class="language-plaintext">  void restartGame() {
+    _playerBody.reset();
+    for (final hazard in _hazards) {
+      hazard.resetHazard();
+    }
+    overlays.remove(gameOverOverlay);
+  }</code></pre>
+
+<h2>
+    Un detalle descubierto al probar: despertar el jugador al reiniciar
+</h2>
+<p>
+    Al escribir las pruebas apareció un problema de física que también afectaba al juego real: cuando el jugador
+    permanece quieto sobre una plataforma, Box2D lo marca como dormido (<code>body.isAwake == false</code>). Como
+    <code>setTransform()</code> no despierta un cuerpo dormido, <code>PlayerBody.reset()</code> podía devolver al
+    jugador al inicio y dejarlo congelado tras una muerte. Añadir <code>body.isAwake = true;</code> justo después del
+    <code>setTransform()</code> y de poner la velocidad a cero lo resuelve:
+</p>
+<pre><code class="language-plaintext">    body.setTransform(_spawnPosition.clone(), Rot.fromAngle(0));
+    body.linearVelocity = Vector2.zero();
+    // setTransform() no despierta un cuerpo dormido: sin esto, tras morir
+    // apoyado en una plataforma el jugador podría quedar congelado al reiniciar.
+    body.isAwake = true;</code></pre>
+
+<h2>
+    Resumen y verificación
+</h2>
+<ul>
+    <li><strong>Reutilización</strong>: los tres peligros heredan <code>HazardBody</code> con <code>ContactCallbacks</code>;
+        no hay detección de colisiones por distancia ni lógica de muerte duplicada.</li>
+    <li><strong>Eventos</strong>: al sobrescribir <code>createBody()</code> se activan a mano
+        <code>enableContactEvents</code> y <code>enableSensorEvents</code> en cada <code>ShapeDef</code>, y
+        <code>PlayerBody</code> lleva <code>enableSensorEvents: true</code> para recibir los sensores.</li>
+    <li><strong>Posiciones</strong>: el grupo <code>hazards</code> de <code>map3.tmx</code> define 4 pinchos,
+        2 bloques que caen y 1 patrulla; <code>origin</code> e <code>initialCenter</code> evitan confundir la posición
+        inicial con la posición física actual.</li>
+    <li><strong>Prueba</strong>: <code>test/hazards_test.dart</code> verifica en una sola carga del mapa el reparto 4/2/1,
+        la muerte por sensor de pincho, la activación y caída del bloque con <code>resetHazard()</code>, el rebote de la
+        patrulla entre <code>minX</code> y <code>maxX</code>, su contacto mortal y que <code>restartGame()</code>
+        restaura jugador y peligros.</li>
+    <li><strong>Para añadir peligros</strong>: basta un objeto más en el grupo <code>hazards</code> con un
+        <code>type</code> reconocido, o una nueva rama en el <code>switch</code> de <code>_hazardsFromTiled()</code> con
+        otra subclase de <code>HazardBody</code>.</li>
+</ul>
