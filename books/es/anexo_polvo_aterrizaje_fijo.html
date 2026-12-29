@@ -1,0 +1,185 @@
+<h1>
+    Anexo: polvo de aterrizaje fijo bajo los pies (y por qué no usar el raycast)
+</h1>
+<p>
+    Este cambio no toca el raycast del salto: solo corrige <em>dónde aparece</em> la nube de polvo al aterrizar. En el
+    código se dejaron las dos variantes, la antigua comentada y la nueva activa, para poder compararlas y probarlas en
+    el curso. La idea clave es que la retroalimentación de aterrizaje debe colocarse en el contacto real del jugador
+    con el suelo, no en lo que adivine un rayo auxiliar.
+</p>
+
+<h2>
+    1. El problema: un rayo central en un cuerpo ancho
+</h2>
+<p>
+    En <code>_updateJumpRaycast()</code> (<code>lib/components/player.dart</code>) el origen del rayo es
+    <code>body.position.clone()</code>, es decir, el <strong>centro</strong> del jugador, y la traslación es
+    <code>Vector2(0, 35.0)</code> hacia abajo (en este juego <code>+Y</code> es hacia abajo). El cuerpo físico del
+    jugador es <code>Polygon.box(3, 5)</code>: semiancho de 3 m y semialto de 5 m, así que el centro está bastante
+    lejos de los bordes.
+</p>
+<pre><code class="language-plaintext">    final origin = body.position.clone();
+    const maxDistance = 35.0; // 5 para salir del cuerpo + 30 por debajo de los pies
+    // castRay recibe una traslación (longitud del rayo), no un punto final.
+    final translation = Vector2(0, maxDistance);</code></pre>
+<p>
+    Cuando el personaje cae sobre una <strong>esquina o el borde</strong> de una plataforma, solo una parte de su caja
+    está sobre el suelo: el centro queda en el vacío, el rayo se pasa la repisa y sigue hasta un piso más abajo (o hasta
+    la distancia máxima sin encontrar nada). El <code>hitPoint</code> que guarda <code>JumpRaycastEffect</code> es,
+    por tanto, el punto del último frame <em>en el aire</em>, no la superficie donde el jugador va a aterrizar.
+</p>
+<p>
+    Antes, <code>_spawnLandingDust()</code> usaba ese <code>_jumpRaycast?.hitPoint</code> para situar la nube. Resultado:
+    al caer en una esquina el polvo aparecía muy por debajo de los pies («sale hacia abajo»). Había un segundo problema:
+    cuando <code>DebugConfig.showRaycast = false</code>, <code>_updateJumpRaycast()</code> no crea
+    <code>_jumpRaycast</code>, así que la posición del polvo dependía de un flag de depuración y entraba por el
+    <code>??</code> de respaldo.
+</p>
+
+<h2>
+    2. Antes y ahora en <code>_spawnLandingDust()</code>
+</h2>
+<p>
+    La variante anterior queda <strong>comentada dentro del propio método</strong>, con el comentario explicando el
+    fallo y las dos ramas. Si quieres volver a probarla, basta con descomentar esas dos líneas y comentar el
+    <code>final point</code> nuevo:
+</p>
+<pre><code class="language-plaintext">  /// Crea la nube de polvo al aterrizar, SIEMPRE fija bajo los pies del jugador
+  /// y con intensidad proporcional a la velocidad de caída ([_lastAirVy]).
+  ///
+  /// === ANTES (variante con raycast, dejada comentada para poder comparar) ===
+  /// Se colocaba el polvo en el último punto de impacto del rayo del salto:
+  ///
+  ///   final point = _jumpRaycast?.hitPoint?.clone() ??
+  ///       Vector2(body.position.x, body.position.y + _bodyHalfHeight);
+  ///
+  /// ¿Por qué fallaba? _updateJumpRaycast() lanza un único rayo vertical desde
+  /// el CENTRO del cuerpo (`origin = body.position.clone()`), y el cuerpo físico
+  /// es ancho (`Polygon.box(3, 5)`, semiancho 3 m y semialto 5 m). Cuando
+  /// aterrizamos en una esquina o en el borde de una plataforma, solo una parte
+  /// del cuerpo está sobre el suelo: el centro cae en el vacío, el rayo se pasa
+  /// la repisa y golpea un piso más abajo (o no golpea nada). Como
+  /// `_jumpRaycast?.hitPoint` es el impacto del último frame en el aire, la nube
+  /// de polvo aparecía por debajo de los pies («sale hacia abajo») en vez de en
+  /// la superficie donde realmente aterrizó el personaje. Además, con
+  /// `DebugConfig.showRaycast = false` no se crea `_jumpRaycast`, así que la
+  /// posición del polvo dependía de un flag de depuración.
+  ///
+  /// === AHORA (fijo bajo los pies) ===
+  /// Los pies están en `body.position.y + _bodyHalfHeight` (igual que en
+  /// [_spawnStepDust], el polvo de pasos), con `_bodyHalfHeight = 5.0` porque
+  /// `Polygon.box(3, 5)` recibe semiejes: la base de la caja está a 5 m del
+  /// centro y coincide con la superficie del suelo al aterrizar. Antes esa
+  /// constante era 2.5 (se tomó 5 como altura total), por lo que el polvo
+  /// salía «un poco más abajo del medio» y no en los pies; corregirla también
+  /// bajó la sombra y el polvo de pasos a la altura real del suelo.
+  /// Es el punto real de contacto con el suelo al aterrizar: funciona en
+  /// esquinas, bordes, plataformas estrechas y con el raycast visual activado
+  /// o desactivado. El raycast sigue igual que antes (sale del centro), por lo
+  /// que la sombra y el haz pueden seguir equivocándose en esquinas; si quieres
+  /// experimentar con otra geometría, puedes lanzar rayos desde los extremos
+  /// `body.position.x ± 3` (semiancho del `Polygon.box(3, 5)`) en
+  /// _updateJumpRaycast(), pero para el polvo lo lógico es fijarlo a los pies.
+  void _spawnLandingDust() {
+    // Variante anterior (raycast): descomenta estas dos líneas y comenta la
+    // siguiente si quieres volver a colocar el polvo en el hit del rayo.
+    // final point = _jumpRaycast?.hitPoint?.clone() ??
+    //     Vector2(body.position.x, body.position.y + _bodyHalfHeight);
+    // Variante actual: polvo fijo bajo los pies, sin depender del raycast.
+    final point = Vector2(
+      body.position.x,
+      body.position.y + _bodyHalfHeight,
+    );
+    final intensity = (_lastAirVy / 25.0).clamp(0.6, 1.6);
+    world.add(LandingDustEffect(point, intensity: intensity));
+  }</code></pre>
+<p>
+    La variante nueva usa <code>_bodyHalfHeight</code> (5.0 m), la misma distancia del centro a los pies que ya
+    utilizaba <code>_spawnStepDust()</code>:
+</p>
+<pre><code class="language-plaintext">  void _spawnStepDust(double dir) {
+    final foot = Vector2(
+      body.position.x - dir * 1.0,
+      body.position.y + _bodyHalfHeight,
+    );
+    world.add(StepDustEffect(foot, direction: dir, running: _isRunning));
+  }</code></pre>
+<p>
+    Así el polvo de pasos y el polvo de aterrizaje comparten el mismo punto de referencia. <code>intensity</code> sigue
+    escalando con la velocidad de caída <code>_lastAirVy</code> y el umbral <code>_landingDustMinVy = 8.0</code>, así
+    que una caída fuerte sigue levantando una nube más grande sin cambiar el comportamiento visual. El comentario del
+    bloque de aterrizaje en <code>update()</code> también se actualizó para dejar claro que ya no se usa el
+    <code>hitPoint</code> del rayo:
+</p>
+<pre><code class="language-plaintext">    //*** Aterrizaje: guardamos la velocidad de caída mientras estamos en el
+    // aire y, en el frame en que pasamos a suelo, soltamos polvo si la caída
+    // fue fuerte. El polvo se coloca fijo bajo los pies (ver _spawnLandingDust),
+    // sin depender del punto de impacto del raycast.</code></pre>
+
+<h2>
+    3. La altura de los pies: <code>_bodyHalfHeight</code> pasa de 2.5 a 5.0
+</h2>
+<p>
+    Al probar el polvo fijo bajo los pies apareció un segundo error: aunque la posición ya no dependía del raycast,
+    <strong>seguía saliendo demasiado arriba</strong>, un poco por debajo del centro del jugador y no en los pies. La
+    causa estaba en esta constante de <code>lib/components/player.dart</code>:
+</p>
+<pre><code class="language-plaintext">  // Polygon.box(3, 5) recibe SEMIEJES: el semialto es 5 m, así que la base del
+  // cuerpo (los pies) está a body.position.y + 5, justo sobre el suelo.
+  // Antes valía 2.5 (por confundir el semialto con la altura total) y el polvo
+  // y la sombra aparecían 2.5 m por encima de los pies.
+  static const double _bodyHalfHeight = 5.0;</code></pre>
+<p>
+    <code>Polygon.box(3, 5)</code> recibe <strong>semiejes</strong>, no ancho y alto completos: el semialto es 5 m y la
+    base de la caja está a <code>body.position.y + 5</code>. Al apoyarse, esa base coincide exactamente con la
+    superficie de la plataforma. El valor anterior, <code>2.5</code>, venía de tomar <code>5</code> como altura total;
+    por eso el polvo (y también la sombra pegada al suelo y el polvo de pasos) flotaban 2,5 m por encima del suelo real.
+    En el sprite, los pies del dinosaurio quedan a unos 4,65 m del centro del fotograma, muy cerca de la base física de
+    5 m. Corregir la constante a <code>5.0</code> baja todos esos efectos a la altura correcta sin tocar la física.
+</p>
+
+<h2>
+    4. Qué NO se cambió y cómo experimentar con el rayo
+</h2>
+<p>
+    <code>_updateJumpRaycast()</code>, <code>JumpRaycastEffect</code> y <code>GroundShadowEffect</code> quedan intactos:
+    el haz y la sombra siguen saliendo del centro del jugador, por lo que en esquinas la sombra todavía puede marcar un
+    suelo inferior. Si más adelante quieres corregir también eso, el punto de partida está en los extremos de la caja
+    física: lanzar rayos desde <code>body.position.x ± 3</code> (además del central, para bloques más estrechos que el
+    jugador) y elegir el impacto más cercano para la sombra. Para el polvo, en cambio, fijarlo a los pies sigue siendo
+    la opción más lógica incluso con esa mejora, porque el contacto real del aterrizaje siempre ocurre bajo el jugador.
+</p>
+
+<h2>
+    5. Verificación: <code>test/landing_dust_position_test.dart</code>
+</h2>
+<p>
+    La prueba prepara justo el caso que antes fallaba sin recargar el mapa dos veces: usa la repisa del objeto 3 de
+    <code>map3.tmx</code> (<code>x = 255.9</code>, <code>y = 201.3</code>) y el piso largo inferior del objeto 2
+    (<code>y = 221.2</code>, casi 20 m más abajo). Coloca al jugador con el centro 0.2 m <em>fuera</em> de la repisa y
+    velocidad de caída <code>20</code>, de modo que su caja aterriza en el borde mientras el rayo central se pasa la
+    repisa y golpea el piso inferior:
+</p>
+<pre><code class="language-plaintext">    expect(feetAtLanding, isNotNull);
+    expect(lastAirRayHit, isNotNull);
+    final landingFeet = feetAtLanding!;
+    final rayHit = lastAirRayHit!;
+    // Confirmamos el escenario que antes rompía el polvo: el rayo del centro
+    // no vio la repisa y marcó el piso de abajo.
+    expect(rayHit.y, greaterThan(lowerFloor.pos.y - 1.0));
+
+    // world.add() monta LandingDustEffect en el siguiente frame.
+    await tester.pump(const Duration(milliseconds: 16));
+    final dust = game.world.children.whereType<LandingDustEffect>().single;
+    expect(dust.position.x, closeTo(landingFeet.x, 0.5));
+    expect(dust.position.y, closeTo(landingFeet.y, 0.5));
+    // Los pies coinciden con la superficie de la repisa, no 2.5 m por encima.
+    expect(dust.position.y, closeTo(ledge.pos.y, 0.5));
+    // El polvo NO baja hasta el hit del raycast.
+    expect(dust.position.y, lessThan(rayHit.y - 10.0));</code></pre>
+<p>
+    Con la variante antigua el polvo habría aparecido cerca de <code>lastAirRayHit.y</code> (el piso de abajo) y las
+    comprobaciones fallarían. Con la variante nueva la nube queda en los pies del jugador, sobre la superficie de la
+    repisa (<code>ledge.pos.y</code>), no 2,5 m por encima. Junto a esta prueba, <code>flutter test</code> completo y
+    <code>flutter analyze</code> siguen pasando sin avisos nuevos.
+</p>

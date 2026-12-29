@@ -88,8 +88,11 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
   double _raycastPulseTimer = 0;
 
   //*** retroalimentación visual: sombra proyectada y polvo al aterrizar
-  // Mitad de la altura del cuerpo (Polygon.box(3, 5)): distancia del centro a los pies.
-  static const double _bodyHalfHeight = 2.5;
+  // Polygon.box(3, 5) recibe SEMIEJES: el semialto es 5 m, así que la base del
+  // cuerpo (los pies) está a body.position.y + 5, justo sobre el suelo.
+  // Antes valía 2.5 (por confundir el semialto con la altura total) y el polvo
+  // y la sombra aparecían 2.5 m por encima de los pies.
+  static const double _bodyHalfHeight = 5.0;
   // Caída mínima (m/s) para que el aterrizaje levante polvo.
   static const double _landingDustMinVy = 8.0;
   // Distancia recorrida en el suelo entre dos motas de polvo de paso (m).
@@ -387,7 +390,8 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
 
     //*** Aterrizaje: guardamos la velocidad de caída mientras estamos en el
     // aire y, en el frame en que pasamos a suelo, soltamos polvo si la caída
-    // fue fuerte. Se hace antes del fundido del rayo para usar su hitPoint.
+    // fue fuerte. El polvo se coloca fijo bajo los pies (ver _spawnLandingDust),
+    // sin depender del punto de impacto del raycast.
     if (!_groundSensor.onGround) {
       _lastAirVy = body.linearVelocity.y;
     } else if (!_wasOnGround && _lastAirVy >= _landingDustMinVy) {
@@ -641,11 +645,52 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
     world.add(StepDustEffect(foot, direction: dir, running: _isRunning));
   }
 
-  /// Crea el polvo en el punto de aterrizaje: reutiliza el último hit del rayo
-  /// (justo sobre la plataforma) y escala la nube con la velocidad de caída.
+  /// Crea la nube de polvo al aterrizar, SIEMPRE fija bajo los pies del jugador
+  /// y con intensidad proporcional a la velocidad de caída ([_lastAirVy]).
+  ///
+  /// === ANTES (variante con raycast, dejada comentada para poder comparar) ===
+  /// Se colocaba el polvo en el último punto de impacto del rayo del salto:
+  ///
+  ///   final point = _jumpRaycast?.hitPoint?.clone() ??
+  ///       Vector2(body.position.x, body.position.y + _bodyHalfHeight);
+  ///
+  /// ¿Por qué fallaba? _updateJumpRaycast() lanza un único rayo vertical desde
+  /// el CENTRO del cuerpo (`origin = body.position.clone()`), y el cuerpo físico
+  /// es ancho (`Polygon.box(3, 5)`, semiancho 3 m y semialto 5 m). Cuando
+  /// aterrizamos en una esquina o en el borde de una plataforma, solo una parte
+  /// del cuerpo está sobre el suelo: el centro cae en el vacío, el rayo se pasa
+  /// la repisa y golpea un piso más abajo (o no golpea nada). Como
+  /// `_jumpRaycast?.hitPoint` es el impacto del último frame en el aire, la nube
+  /// de polvo aparecía por debajo de los pies («sale hacia abajo») en vez de en
+  /// la superficie donde realmente aterrizó el personaje. Además, con
+  /// `DebugConfig.showRaycast = false` no se crea `_jumpRaycast`, así que la
+  /// posición del polvo dependía de un flag de depuración.
+  ///
+  /// === AHORA (fijo bajo los pies) ===
+  /// Los pies están en `body.position.y + _bodyHalfHeight` (igual que en
+  /// [_spawnStepDust], el polvo de pasos), con `_bodyHalfHeight = 5.0` porque
+  /// `Polygon.box(3, 5)` recibe semiejes: la base de la caja está a 5 m del
+  /// centro y coincide con la superficie del suelo al aterrizar. Antes esa
+  /// constante era 2.5 (se tomó 5 como altura total), por lo que el polvo
+  /// salía «un poco más abajo del medio» y no en los pies; corregirla también
+  /// bajó la sombra y el polvo de pasos a la altura real del suelo.
+  /// Es el punto real de contacto con el suelo al aterrizar: funciona en
+  /// esquinas, bordes, plataformas estrechas y con el raycast visual activado
+  /// o desactivado. El raycast sigue igual que antes (sale del centro), por lo
+  /// que la sombra y el haz pueden seguir equivocándose en esquinas; si quieres
+  /// experimentar con otra geometría, puedes lanzar rayos desde los extremos
+  /// `body.position.x ± 3` (semiancho del `Polygon.box(3, 5)`) en
+  /// _updateJumpRaycast(), pero para el polvo lo lógico es fijarlo a los pies.
   void _spawnLandingDust() {
-    final point = _jumpRaycast?.hitPoint?.clone() ??
-        Vector2(body.position.x, body.position.y + _bodyHalfHeight);
+    // Variante anterior (raycast): descomenta estas dos líneas y comenta la
+    // siguiente si quieres volver a colocar el polvo en el hit del rayo.
+    // final point = _jumpRaycast?.hitPoint?.clone() ??
+    //     Vector2(body.position.x, body.position.y + _bodyHalfHeight);
+    // Variante actual: polvo fijo bajo los pies, sin depender del raycast.
+    final point = Vector2(
+      body.position.x,
+      body.position.y + _bodyHalfHeight,
+    );
     final intensity = (_lastAirVy / 25.0).clamp(0.6, 1.6);
     world.add(LandingDustEffect(point, intensity: intensity));
   }
