@@ -356,6 +356,11 @@ class PlayerBody extends BodyComponent with KeyboardHandler, ContactCallbacks {
         newVx = _moveTowards(vx, targetVx, rate * dt);
         // se mueve en el aire (teclas de direcciones pulsadas en el aire)
       } else if (dir != 0) {
+        /*
+        Era el parámetro de la rama else if (dir != 0) dentro de update() (líneas 358–366), que permitía acelerar 
+        o girar en el aire hasta _walkSpeed. 
+        Conservar la inercia del salto corriendo y del dash, sin que el aire frene ni empuje.
+         */
         // En el aire Shift no acelera: el objetivo máximo es _walkSpeed.
         // final targetVx = dir * _walkSpeed;
         // Solo ajustamos si vamos más despacio o si queremos girar; si ya
